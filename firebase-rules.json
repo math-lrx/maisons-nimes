@@ -1,0 +1,42 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "veille": {
+      "marks_m": {
+        ".read": true,
+        "$k": {
+          ".write": true,
+          ".validate": "newData.hasChildren() && (!newData.child('s').exists() || newData.child('s').val()==='' || newData.child('s').val()==='like' || newData.child('s').val()==='rej') && (!newData.child('n').exists() || (newData.child('n').isString() && newData.child('n').val().length<=2000))"
+        }
+      },
+      "marks_j": {
+        ".read": true,
+        "$k": {
+          ".write": true,
+          ".validate": "newData.hasChildren() && (!newData.child('s').exists() || newData.child('s').val()==='' || newData.child('s').val()==='like' || newData.child('s').val()==='rej') && (!newData.child('n').exists() || (newData.child('n').isString() && newData.child('n').val().length<=2000))"
+        }
+      },
+      "manual": {
+        ".read": true,
+        "$id": {
+          ".write": true,
+          ".validate": "!newData.exists() || (newData.hasChildren(['by','u','c','p']) && (newData.child('by').val()==='m' || newData.child('by').val()==='j') && newData.child('u').isString() && newData.child('u').val().matches(/^https?:\\/\\/.*/) && newData.child('u').val().length<=600 && newData.child('p').isNumber() && newData.child('p').val()>=20000 && newData.child('p').val()<=5000000 && newData.child('c').isString() && newData.child('c').val().length<=40 && (!newData.child('nt').exists() || (newData.child('nt').isString() && newData.child('nt').val().length<=500)) && (!newData.child('q').exists() || (newData.child('q').isString() && newData.child('q').val().length<=60)))"
+        }
+      },
+      "scan": {
+        ".read": true,
+        "status": {
+          ".validate": "newData.hasChildren() && (!newData.child('state').exists() || newData.child('state').val()==='running' || newData.child('state').val()==='done') && (!newData.child('done').exists() || newData.child('done').isNumber()) && (!newData.child('total').exists() || newData.child('total').isNumber()) && (!newData.child('label').exists() || (newData.child('label').isString() && newData.child('label').val().length<=80))",
+          ".write": true
+        }
+      }
+    },
+    "maisons": {
+      "$k": {
+        ".read": "$k === 'CODE_HACHE'",
+        ".write": "$k === 'CODE_HACHE'"
+      }
+    }
+  }
+}

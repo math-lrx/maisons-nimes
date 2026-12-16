@@ -1,0 +1,894 @@
+/* Maisons Nîmes — interface. Données partagées : Firebase Realtime Database (branche maisons/<code>). */
+(function () {
+'use strict';
+const CFG = window.MN_CONFIG, E = window.ENG;
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const nf = new Intl.NumberFormat('fr-FR');
+const eur = v => v == null ? '—' : nf.format(Math.round(v)) + ' €';
+const m2 = v => v == null ? '—' : nf.format(Math.round(v)) + ' m²';
+const dfmt = t => t ? new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+const dtfmt = t => t ? new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+const LS = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } }, del(k) { try { localStorage.removeItem(k); } catch (e) { } } };
+const median = a => { const s = a.filter(x => x != null).sort((x, y) => x - y); if (!s.length) return null; const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+function toast(t) { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toast.tm); toast.tm = setTimeout(() => el.hidden = true, 2800); }
+const loadScript = src => new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => ko(new Error('script ' + src)); document.head.appendChild(s); });
+const userKey = n => E.norm(n).replace(/ /g, '') || 'x';
+const avCls = k => k === 'mathieu' ? 'av-m' : k === 'julia' ? 'av-j' : 'av-x';
+const shortId = id => id.replace(/^NIM-/, '').replace(/-/g, '');
+const avatar = (k, n) => `<span class="avatar ${avCls(k)}" aria-hidden="true">${esc((n || k || '?')[0].toUpperCase())}</span>`;
+
+/* ================================================================ état */
+let REF = null, STORE = null, ME = LS.get('mn-me', null), HASH = LS.get('mn-hash', null);
+const DB = { annonces: {}, photos: {}, marks: {}, notes: {}, visites: {}, users: {} };
+const AN = {};                 // analyses en cache
+let SEL = new Set(LS.get('mn-sel', []));
+const saveSel = () => LS.set('mn-sel', [...SEL]);
+const DEF_F = { q: '', statut: 'actifs', communes: [], verdicts: [], prixMax: '', prixMin: '', surfMin: '', terrMin: '', chMin: '', wcMin: '', sdbMin: '', piscine: false, garage: false, clim: false, climRev: false, cave: false, plainpied: false, nonMitoyen: false, sansTravaux: false, logement2: false, dpe: [], anneeMin: '', visite: '', auteur: '', plateformes: [], loc: '', qpvMin: '', gare: '', juliaMax: '', rtMax: '', elimOk: false, scoreMin: '', sort: 'score', dir: -1, view: 'cartes' };
+let F = Object.assign({}, DEF_F, LS.get('mn-f', {}));
+const saveF = () => LS.set('mn-f', F);
+
+/* ================================================================ stockage */
+async function sha(s) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 32); }
+const clean = o => JSON.parse(JSON.stringify(o, (k, v) => v === undefined ? null : v));
+function localStore() {        // mode démonstration : données dans ce navigateur seulement
+  let data = LS.get('mn-demo', {}); const subs = [];
+  const get = p => p.split('/').reduce((o, k) => o && o[k], data);
+  const put = (p, v) => { const ks = p.split('/'); let o = data; ks.slice(0, -1).forEach(k => { if (typeof o[k] !== 'object' || !o[k]) o[k] = {}; o = o[k]; }); if (v == null) delete o[ks[ks.length - 1]]; else o[ks[ks.length - 1]] = clean(v); LS.set('mn-demo', data); subs.forEach(([sp, cb]) => { if (p.startsWith(sp) || sp.startsWith(p)) cb(get(sp) || {}); }); };
+  return { demo: true, get: async p => get(p), on(p, cb) { subs.push([p, cb]); cb(get(p) || {}); }, set: async (p, v) => put(p, v), update: async (p, v) => { Object.entries(v).forEach(([k, x]) => put(p + '/' + k, x)); }, push: async (p, v) => { const k = '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); put(p + '/' + k, v); return k; }, remove: async p => put(p, null) };
+}
+async function fireStore(hash) {
+  if (!window.firebase) { await loadScript('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js'); await loadScript('https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js'); }
+  if (!firebase.apps.length) firebase.initializeApp(CFG.firebase);
+  const base = firebase.database().ref(CFG.racine + '/' + hash);
+  await base.child('users').once('value');        // échoue si le code est faux (règles)
+  return { demo: false, get: p => base.child(p).once('value').then(s => s.val()), on(p, cb) { base.child(p).on('value', s => cb(s.val() || {}), e => { console.warn(e); toast('Accès refusé à la base : vérifie le code.'); }); }, set: (p, v) => base.child(p).set(v == null ? null : clean(v)), update: (p, v) => base.child(p).update(clean(v)), push: async (p, v) => (await base.child(p).push(clean(v))).key, remove: p => base.child(p).remove() };
+}
+function subscribe() {
+  if (subscribe.done) { STORE.update('users/' + ME.key, { n: ME.name, t: Date.now() }); route(); return; }
+  subscribe.done = true;
+  let first = true;
+  const rerender = () => { if (first) return; clearTimeout(subscribe.tm); subscribe.tm = setTimeout(() => route(true), 60); };
+  ['annonces', 'photos', 'marks', 'notes', 'visites', 'users'].forEach(k => STORE.on(k, v => { DB[k] = v || {}; if (k === 'annonces' || k === 'users') for (const id in AN) delete AN[id]; rerender(); }));
+  setTimeout(() => { first = false; route(); }, 50);
+  STORE.update('users/' + ME.key, { n: ME.name, t: Date.now() });
+}
+
+/* ================================================================ accès aux données */
+const list = () => Object.entries(DB.annonces).map(([id, a]) => Object.assign({ id }, a));
+const ann = id => DB.annonces[id] ? Object.assign({ id }, DB.annonces[id]) : null;
+function poids() { const u = ME && DB.users[ME.key]; return (u && u.poids) || {}; }
+function wscore(x) { const W = poids(); let sc = 0, mx = 0; (x.parts || []).forEach(p => { const w = W[p.k] != null ? +W[p.k] : p.w; mx += w; if (p.v != null) sc += w * p.v; }); return mx ? Math.round(100 * sc / mx) : 0; }
+function an(a) { if (!AN[a.id]) { const x = E.analyse(a, REF); x.score = wscore(x); AN[a.id] = x; } return AN[a.id]; }
+const markOf = (id, k) => ((DB.marks[id] || {})[k] || {}).s || '';
+const usersList = () => { const u = Object.entries(DB.users).map(([k, v]) => ({ k, n: v.n })); if (!u.find(x => x.k === 'mathieu')) u.unshift({ k: 'mathieu', n: 'Mathieu' }); if (!u.find(x => x.k === 'julia')) u.splice(1, 0, { k: 'julia', n: 'Julia' }); return u; };
+const other = () => ME.key === 'julia' ? 'mathieu' : 'julia';
+const photo = id => DB.photos[id] || (DB.annonces[id] && DB.annonces[id].photoUrl) || null;
+function liens(a) { const L = Object.values(a.liens || {}).filter(l => l && l.url); const ps = L.map(l => l.prix).filter(Boolean); const min = ps.length ? Math.min(...ps) : null; return L.map(l => Object.assign({}, l, { best: L.length > 1 && l.prix === min && ps.some(p => p !== min) })); }
+function prixActuel(a) { const L = liens(a).map(l => l.prix).filter(Boolean); return L.length ? Math.min(...L) : a.prix; }
+const comName = c => (REF.communes.find(x => x.c === c) || {}).n || c || '?';
+const quartName = q => (REF.quartiers.find(x => x.c === q) || {}).n || q;
+function lieu(a) { const c = comName(a.commune); if (a.commune === 'NIM') return 'Nîmes' + (a.quartier ? ' · ' + quartName(a.quartier) : a.quartierTexte ? ' · ' + a.quartierTexte : ''); return c; }
+const PREC = { adresse: "à l'adresse exacte", gps: 'aux coordonnées saisies', 'estimée': 'sur une position estimée (±350 m)', quartier: 'au centre du quartier (±800 m)', commune: 'au centre de la commune' };
+const VCLS = { 'Favorable': 'p-good', 'À voir sur place': 'p-warn', 'Vigilance renforcée': 'p-bad', 'Non évalué': 'p-neu' };
+const VCOL = { 'Favorable': '#4F7A35', 'À voir sur place': '#B07A10', 'Vigilance renforcée': '#A63D2C', 'Non évalué': '#7d8593' };
+const verdictOf = a => { const x = an(a); return x.secteur ? x.secteur.verdict : 'Non localisé'; };
+const scoreCls = s => s >= 65 ? 'p-good' : s >= 50 ? 'p-warn' : 'p-bad';
+function logj(txt, id) { STORE.push('journal', { by: ME.name, k: ME.key, t: Date.now(), txt, id: id || null }); }
+
+/* ================================================================ routage */
+const VIEWS = { carte: vCarte, classement: vClassement, annonces: vListe, fiche: vFiche, synthese: vSynthese, ajouter: vAjout, reglages: vReglages };
+let CUR = '';
+function route(keep) {
+  if (!HASH || !ME || !STORE) return vLogin();
+  $('#top').hidden = false; $('#arches').hidden = false;
+  const [v, arg] = (location.hash.slice(1) || 'annonces').split('/');
+  const view = VIEWS[v] ? v : 'annonces';
+  $$('.nav a').forEach(a => a.setAttribute('aria-current', a.dataset.v === view || (view === 'fiche' && a.dataset.v === 'annonces') ? 'page' : 'false'));
+  $('#who').innerHTML = avatar(ME.key, ME.name) + `<span class="nm">${esc(ME.name)}</span>`;
+  const y = window.scrollY, same = CUR === location.hash;
+  if (keep && view === 'ajouter') return;               // ne pas effacer un ajout en cours
+  if (keep && view === 'carte' && MAP.map) { mapRefresh(); return; }
+  CUR = location.hash;
+  VIEWS[view](decodeURIComponent(arg || ''));
+  if (keep && same) window.scrollTo(0, y); else if (!keep) window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', () => route());
+
+/* ================================================================ connexion */
+function vLogin(step) {
+  $('#top').hidden = true; $('#arches').hidden = true;
+  const app = $('#app');
+  if (!HASH || step === 'code') {
+    app.innerHTML = `<div class="login"><div class="card">
+      <div><div class="eyebrow">Maisons Nîmes</div><h1>Bienvenue</h1><p class="muted" style="margin:6px 0 0">Saisis le code familial. Il est demandé une seule fois sur cet appareil.</p></div>
+      <form id="f-code" class="grid"><div class="fld"><label for="code">Code familial</label><input class="inp" id="code" type="password" autocomplete="current-password" required></div>
+      <div id="code-msg" class="small muted"></div>
+      <button class="btn primary" type="submit">Entrer</button></form>
+      <p class="small muted" style="margin:0">Première installation ? <a href="#" id="go-setup">Préparer le code familial</a> · <a href="#" id="go-demo">Essayer sans base (démo)</a></p>
+    </div></div>`;
+    $('#f-code').onsubmit = async e => {
+      e.preventDefault(); const msg = $('#code-msg'); msg.textContent = 'Vérification…';
+      const code = $('#code').value.trim(); const h = await sha(CFG.sel + code.toLowerCase());
+      try { STORE = await fireStore(h); HASH = h; LS.set('mn-hash', h); msg.textContent = ''; afterStore(); }
+      catch (err) { console.warn(err); msg.innerHTML = '<span style="color:var(--bad)">Code refusé, ou base pas encore configurée.</span> Vérifie le code ; à la première installation, utilise « Préparer le code familial ».'; }
+    };
+    $('#go-setup').onclick = e => { e.preventDefault(); vSetup(); };
+    $('#go-demo').onclick = e => { e.preventDefault(); HASH = 'demo'; LS.set('mn-hash', 'demo'); STORE = localStore(); afterStore(); };
+    return;
+  }
+  const users = Object.entries(DB.users || {}).filter(([k]) => k !== 'mathieu' && k !== 'julia');
+  app.innerHTML = `<div class="login"><div class="card">
+    <div><div class="eyebrow">Maisons Nîmes</div><h1>Qui es-tu ?</h1><p class="muted" style="margin:6px 0 0">Ton prénom signe tes notes, tes favoris et tes ajouts.</p></div>
+    <div class="who-grid">
+      <button class="who-btn" data-k="mathieu" data-n="Mathieu">${avatar('mathieu', 'M')}Mathieu</button>
+      <button class="who-btn" data-k="julia" data-n="Julia">${avatar('julia', 'J')}Julia</button>
+      ${users.map(([k, v]) => `<button class="who-btn" data-k="${esc(k)}" data-n="${esc(v.n)}">${avatar(k, v.n)}${esc(v.n)}</button>`).join('')}
+    </div>
+    <form id="f-other" class="grid"><div class="fld"><label for="oth">Autre personne : ton prénom</label><input class="inp" id="oth" maxlength="30" placeholder="Prénom"></div><button class="btn" type="submit">Continuer avec ce prénom</button></form>
+  </div></div>`;
+  const pick = (k, n) => { ME = { key: k, name: n }; LS.set('mn-me', ME); if (!location.hash || location.hash === '#') location.hash = '#annonces'; subscribe(); };
+  $$('.who-btn').forEach(b => b.onclick = () => pick(b.dataset.k, b.dataset.n));
+  $('#f-other').onsubmit = e => { e.preventDefault(); const n = $('#oth').value.trim(); if (!n) return; const nn = n[0].toUpperCase() + n.slice(1); pick(userKey(nn), nn); };
+}
+async function vSetup() {
+  $('#app').innerHTML = `<div class="wrap" style="max-width:760px;padding-block:24px"><div class="card pad grid">
+    <div class="eyebrow">Première installation</div><h1 class="h-display" style="font-size:26px">Préparer le code familial</h1>
+    <p>1. Choisis un code (au moins 8 caractères), que tu donneras à Julia. 2. Copie les règles générées. 3. Dans la <a href="https://console.firebase.google.com/project/veille-maison/database/veille-maison-default-rtdb/rules" target="_blank" rel="noopener">console Firebase → Realtime Database → Règles</a>, remplace tout par ce texte et clique « Publier ». Les règles conservent celles de l'ancienne veille.</p>
+    <div class="fld"><label for="newcode">Code familial choisi</label><input class="inp" id="newcode" minlength="8"></div>
+    <button class="btn primary" id="gen">Générer les règles</button>
+    <textarea class="inp" id="rules" rows="14" readonly style="font-family:ui-monospace,monospace;font-size:12px" hidden></textarea>
+    <div class="row"><button class="btn" id="copy" hidden>Copier les règles</button><a class="btn ghost" href="#" id="back">← Retour</a></div></div></div>`;
+  $('#back').onclick = e => { e.preventDefault(); vLogin('code'); };
+  $('#gen').onclick = async () => {
+    const c = $('#newcode').value.trim(); if (c.length < 8) { toast('Au moins 8 caractères.'); return; }
+    const h = await sha(CFG.sel + c.toLowerCase()); const r = await fetch('firebase-rules.json').then(x => x.text());
+    $('#rules').value = r.replace(/CODE_HACHE/g, h); $('#rules').hidden = false; $('#copy').hidden = false;
+  };
+  $('#copy').onclick = () => { navigator.clipboard.writeText($('#rules').value).then(() => toast('Règles copiées'), () => { $('#rules').select(); toast('Sélectionne et copie le texte'); }); };
+}
+
+/* ================================================================ filtres et tri */
+function passes(a, f) {
+  const x = an(a), s = x.secteur, p = prixActuel(a);
+  const mk = markOf(a.id, ME.key), mo = markOf(a.id, other());
+  const st = f.statut;
+  if (st === 'actifs' && mk === 'rej') return false;
+  if (st === 'mesfav' && mk !== 'fav') return false;
+  if (st === 'autrefav' && mo !== 'fav') return false;
+  if (st === 'communs' && !(mk === 'fav' && mo === 'fav')) return false;
+  if (st === 'desaccord' && !((mk === 'fav' && mo === 'rej') || (mk === 'rej' && mo === 'fav'))) return false;
+  if (st === 'rejetes' && !(mk === 'rej' || mo === 'rej')) return false;
+  if (st === 'atrier' && mk) return false;
+  if (f.q) { const q = E.norm(f.q); const hay = E.norm([a.id, a.titre, lieu(a), a.agence, a.agent, a.description, a.adresse, a.quartierTexte].join(' ')); if (!q.split(' ').every(w => hay.includes(w))) return false; }
+  if (f.communes.length && !f.communes.includes(a.commune)) return false;
+  if (f.verdicts.length && !f.verdicts.includes(s ? s.verdict : 'Non localisé')) return false;
+  const num = (v, lim, cmp) => lim === '' || lim == null || (v != null && cmp(v, +lim));
+  if (!num(p, f.prixMax, (v, l) => v <= l) || !num(p, f.prixMin, (v, l) => v >= l)) return false;
+  if (!num(a.surface, f.surfMin, (v, l) => v >= l) || !num(a.terrain, f.terrMin, (v, l) => v >= l) || !num(a.chambres, f.chMin, (v, l) => v >= l)) return false;
+  if (!num(a.wc, f.wcMin, (v, l) => v >= l) || !num((a.sdb || 0) + (a.sde || 0), f.sdbMin, (v, l) => v >= l) || !num(a.annee, f.anneeMin, (v, l) => v >= l)) return false;
+  if (f.piscine && a.piscine !== true) return false;
+  if (f.garage && a.garage !== true) return false;
+  if (f.clim && !a.clim) return false;
+  if (f.climRev && a.clim !== 'réversible') return false;
+  if (f.cave && !a.cave) return false;
+  if (f.plainpied && a.plainpied !== true) return false;
+  if (f.nonMitoyen && !(a.mitoyen === false || a.mitoyen === 'par le garage')) return false;
+  if (f.sansTravaux && a.travaux !== 'aucun') return false;
+  if (f.logement2 && !a.logement2) return false;
+  if (f.dpe.length && !f.dpe.includes(a.dpe)) return false;
+  const vis = Object.keys(DB.visites[a.id] || {}).length > 0;
+  if (f.visite === 'oui' && !vis) return false; if (f.visite === 'non' && vis) return false;
+  if (f.auteur && a.byKey !== f.auteur) return false;
+  if (f.plateformes.length && !liens(a).some(l => f.plateformes.includes(l.site))) return false;
+  if (f.loc === 'precise' && !(s && (s.prec === 'adresse' || s.prec === 'gps'))) return false;
+  if (f.loc === 'quartier' && !(s && s.prec === 'quartier')) return false;
+  if (f.loc === 'aucune' && s) return false;
+  if (f.qpvMin !== '' && !(s && s.nimes ? s.qpv && s.qpv.d >= +f.qpvMin : s && !s.nimes)) return false;
+  if (f.gare && !(s && s.gare.cat.startsWith(f.gare))) return false;
+  if (f.juliaMax !== '' && !(s && s.julia[0] && s.julia[0].min <= +f.juliaMax)) return false;
+  if (f.rtMax !== '' && !(s && s.rt && s.rt[1] <= +f.rtMax)) return false;
+  if (f.elimOk && x.elimKo.length) return false;
+  if (f.scoreMin !== '' && x.score < +f.scoreMin) return false;
+  return true;
+}
+const SORTS = { score: ['Score', a => an(a).score], prix: ['Prix', a => prixActuel(a)], m2: ['Prix au m²', a => an(a).m2], surface: ['Surface', a => a.surface], terrain: ['Terrain', a => a.terrain], chambres: ['Chambres', a => a.chambres], recent: ['Ajout', a => a.created], julia: ['Trajet Julia', a => { const s = an(a).secteur; return s && s.julia[0] ? s.julia[0].min : null; }], rt: ['Trajet Mathieu', a => { const s = an(a).secteur; return s && s.rt ? s.rt[0] : null; }], qpv: ['Distance QPV', a => { const s = an(a).secteur; return s && s.qpv ? s.qpv.d : null; }], id: ['Identifiant', a => a.id] };
+function sorted(arr) { const [, fn] = SORTS[F.sort] || SORTS.score; return arr.sort((a, b) => { const x = fn(a), y = fn(b); if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1; return (x > y ? 1 : x < y ? -1 : 0) * F.dir; }); }
+
+/* ================================================================ composants */
+function marksHtml(id) {
+  return usersList().filter(u => markOf(id, u.k)).map(u => { const s = markOf(id, u.k); return `<span class="mk ${s}" title="${esc(u.n)} : ${s === 'fav' ? 'favori' : 'rejeté'}">${avatar(u.k, u.n)}${s === 'fav' ? '★' : '✕'}</span>`; }).join('');
+}
+function linksHtml(a, small) {
+  const L = liens(a); if (!L.length) return '<span class="small muted">Aucun lien</span>';
+  return L.map(l => `<a class="lk ${l.best ? 'best' : ''}" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.site)}${l.prix ? ` <em>${eur(l.prix)}</em>` : ''}${l.best ? ' · moins cher' : ''}</a>`).join('');
+}
+function chipsHtml(a) {
+  const c = [];
+  const yes = (t) => `<span class="chip ok">${t}</span>`, q = t => `<span class="chip q">${t}</span>`;
+  if (a.piscine === true) c.push(yes('Piscine')); else if (a.piscine === 'hors-sol') c.push(q('Piscine hors-sol'));
+  if (a.garage === true) c.push(yes('Garage')); else if (a.garage) c.push(q('Garage ou place'));
+  if (a.places >= 2) c.push(yes(a.places + ' places'));
+  if (a.clim === 'réversible') c.push(yes('Clim réversible')); else if (a.clim === 'oui') c.push(q('Clim'));
+  if (a.cave) c.push(yes('Cave / sous-sol'));
+  if (a.plainpied === true) c.push(yes('Plain-pied'));
+  if (a.logement2) c.push(q('2 logements'));
+  if (a.travaux === 'importants') c.push(`<span class="chip" style="background:var(--bad-soft);color:var(--bad)">Gros travaux</span>`); else if (a.travaux === 'à prévoir') c.push(q('Travaux à prévoir'));
+  if (a.mitoyen === true) c.push(`<span class="chip" style="background:var(--bad-soft);color:var(--bad)">Mitoyenne</span>`);
+  if (a.dpe) c.push(`<span class="chip">DPE ${esc(a.dpe)}</span>`);
+  return c.join('');
+}
+function photoHtml(id, cls) { const p = photo(id); return p ? `<img src="${esc(p)}" alt="" loading="lazy" ${cls ? `class="${cls}"` : ''} referrerpolicy="no-referrer">` : `<div class="noimg ${cls || ''}">Pas de photo</div>`; }
+function verdictPill(a) { const v = verdictOf(a); return `<span class="pill ${VCLS[v] || 'p-neu'}">${esc(v)}</span>`; }
+function cardHtml(a) {
+  const x = an(a), p = prixActuel(a), s = x.secteur, nNotes = Object.keys(DB.notes[a.id] || {}).length, vis = Object.keys(DB.visites[a.id] || {}).length;
+  return `<article class="card lcard" data-id="${esc(a.id)}">
+    <a class="ph" href="#fiche/${encodeURIComponent(a.id)}" aria-label="Ouvrir ${esc(a.id)}">${photoHtml(a.id)}<span class="idtag">${esc(a.id)}</span><span class="score scorebadge ${scoreCls(x.score)}" title="Score de correspondance">${x.score}</span></a>
+    <label class="sel" title="Sélectionner"><input type="checkbox" data-sel="${esc(a.id)}" ${SEL.has(a.id) ? 'checked' : ''} aria-label="Sélectionner ${esc(a.id)}"></label>
+    <div class="bd">
+      <div class="row" style="justify-content:space-between"><div class="price">${eur(p)}${x.m2 ? ` <small>${nf.format(x.m2)} €/m²</small>` : ''}</div>${verdictPill(a)}</div>
+      <h3><a href="#fiche/${encodeURIComponent(a.id)}" style="color:inherit;text-decoration:none">${esc(lieu(a))}</a></h3>
+      <div class="kv"><span><b>${a.surface || '?'}</b> m²</span><span><b>${a.chambres ?? '?'}</b> ch.</span><span>terrain <b>${a.terrain ? nf.format(a.terrain) : '?'}</b> m²</span><span><b>${a.wc ?? '?'}</b> WC</span>${s && s.julia[0] && s.julia[0].min ? `<span>Julia <b>${s.julia[0].min}</b> min</span>` : ''}${s && s.rt ? `<span>503e RT <b>${s.rt[0]}–${s.rt[1]}</b> min</span>` : ''}</div>
+      <div class="chips">${chipsHtml(a)}</div>
+      <div class="links">${linksHtml(a, true)}</div>
+    </div>
+    <div class="ft"><div class="marks">${marksHtml(a.id) || '<span class="small muted">Pas encore trié</span>'}</div><span style="flex:1"></span>${vis ? `<span class="chip ok">Visité</span>` : ''}${nNotes ? `<span class="chip">${nNotes} note${nNotes > 1 ? 's' : ''}</span>` : ''}${x.elimKo.length ? `<span class="chip" style="background:var(--bad-soft);color:var(--bad)" title="${esc(x.elimKo.join(', '))}">Éliminatoire</span>` : ''}</div>
+  </article>`;
+}
+
+/* ================================================================ liste */
+function multi(name, opts, cur) { return `<div class="checks">${opts.map(([v, l]) => `<label><input type="checkbox" data-multi="${name}" value="${esc(v)}" ${cur.includes(v) ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div>`; }
+function vListe() {
+  const all = list(); const res = sorted(all.filter(a => passes(a, F)));
+  const coms = [...new Set(all.map(a => a.commune))].map(c => [c, comName(c)]);
+  const plats = [...new Set(all.flatMap(a => liens(a).map(l => l.site)))].map(p => [p, p]);
+  const users = usersList();
+  const nfilt = Object.keys(DEF_F).filter(k => !['sort', 'dir', 'view', 'statut', 'q'].includes(k) && JSON.stringify(F[k]) !== JSON.stringify(DEF_F[k])).length;
+  const showF = LS.get('mn-showf', false);
+  $('#app').innerHTML = `<div class="wrap">
+  <div class="page-h"><div><div class="eyebrow">Notre sélection</div><h1>Les annonces</h1></div><a class="btn ochre" href="#ajouter">+ Ajouter une annonce</a></div>
+  <div class="toolbar">
+    <input class="inp search" id="q" type="search" placeholder="Rechercher : identifiant, quartier, agence, mot du texte…" value="${esc(F.q)}">
+    <select class="inp" id="statut" style="width:auto">${[['actifs', 'Actives (sans mes rejets)'], ['tous', 'Toutes'], ['mesfav', 'Mes favoris'], ['autrefav', `Favoris de ${other() === 'julia' ? 'Julia' : 'Mathieu'}`], ['communs', 'Favoris communs'], ['desaccord', 'À discuter (désaccords)'], ['atrier', 'À trier'], ['rejetes', 'Rejetées']].map(([v, l]) => `<option value="${v}" ${F.statut === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <select class="inp" id="sort" style="width:auto" aria-label="Trier par">${Object.entries(SORTS).map(([k, [l]]) => `<option value="${k}" ${F.sort === k ? 'selected' : ''}>Tri : ${l}</option>`).join('')}</select>
+    <button class="btn" id="dir" title="Inverser l'ordre">${F.dir < 0 ? '↓ décroissant' : '↑ croissant'}</button>
+    <button class="btn ${nfilt ? 'primary' : ''}" id="tgf" aria-expanded="${showF}">Filtres${nfilt ? ' (' + nfilt + ')' : ''}</button>
+    <div class="seg" role="group" aria-label="Affichage"><button data-view="cartes" aria-pressed="${F.view === 'cartes'}">Cartes</button><button data-view="tableau" aria-pressed="${F.view === 'tableau'}">Tableau</button></div>
+  </div>
+  <div class="card filters" id="filters" ${showF ? '' : 'hidden'}>
+    <h4>Lieu et secteur</h4>
+    <div class="fld" style="grid-column:1/-1"><span>Communes</span>${multi('communes', coms, F.communes)}</div>
+    <div class="fld" style="grid-column:1/-1"><span>Verdict du secteur</span>${multi('verdicts', ['Favorable', 'À voir sur place', 'Vigilance renforcée', 'Non évalué', 'Non localisé'].map(v => [v, v]), F.verdicts)}</div>
+    <div class="fld"><label>Localisation</label><select class="inp" data-f="loc"><option value="">Toutes</option><option value="precise" ${F.loc === 'precise' ? 'selected' : ''}>Adresse exacte connue</option><option value="quartier" ${F.loc === 'quartier' ? 'selected' : ''}>Quartier seulement</option><option value="aucune" ${F.loc === 'aucune' ? 'selected' : ''}>Non localisées</option></select></div>
+    <div class="fld"><label>Quartier prioritaire à au moins (m)</label><input class="inp" type="number" min="0" step="50" data-f="qpvMin" value="${esc(F.qpvMin)}" placeholder="ex. 550"></div>
+    <div class="fld"><label>Gare de Nîmes</label><select class="inp" data-f="gare"><option value="">Indifférent</option><option value="à pied" ${F.gare === 'à pied' ? 'selected' : ''}>À pied (≤ 15 min)</option><option value="court" ${F.gare === 'court' ? 'selected' : ''}>Court trajet</option></select></div>
+    <div class="fld"><label>Julia : domicile → école → IFSI, max (min)</label><input class="inp" type="number" min="0" data-f="juliaMax" value="${esc(F.juliaMax)}"></div>
+    <div class="fld"><label>Mathieu : 503e RT, max (min)</label><input class="inp" type="number" min="0" data-f="rtMax" value="${esc(F.rtMax)}"></div>
+    <h4>Le bien</h4>
+    <div class="fld"><label>Prix (€)</label><div class="range"><input class="inp" type="number" data-f="prixMin" placeholder="min" value="${esc(F.prixMin)}"><input class="inp" type="number" data-f="prixMax" placeholder="max" value="${esc(F.prixMax)}"></div></div>
+    <div class="fld"><label>Surface min (m²)</label><input class="inp" type="number" data-f="surfMin" value="${esc(F.surfMin)}"></div>
+    <div class="fld"><label>Terrain min (m²)</label><input class="inp" type="number" data-f="terrMin" value="${esc(F.terrMin)}"></div>
+    <div class="fld"><label>Chambres min</label><input class="inp" type="number" min="0" data-f="chMin" value="${esc(F.chMin)}"></div>
+    <div class="fld"><label>WC min</label><input class="inp" type="number" min="0" data-f="wcMin" value="${esc(F.wcMin)}"></div>
+    <div class="fld"><label>Salles de bain + d'eau min</label><input class="inp" type="number" min="0" data-f="sdbMin" value="${esc(F.sdbMin)}"></div>
+    <div class="fld"><label>Construit après</label><input class="inp" type="number" data-f="anneeMin" value="${esc(F.anneeMin)}" placeholder="ex. 1980"></div>
+    <div class="fld"><label>Score min</label><input class="inp" type="number" min="0" max="100" data-f="scoreMin" value="${esc(F.scoreMin)}"></div>
+    <div class="fld" style="grid-column:1/-1"><span>Équipements et état</span><div class="checks">${[['piscine', 'Piscine'], ['garage', 'Garage'], ['clim', 'Clim'], ['climRev', 'Clim réversible'], ['cave', 'Cave / sous-sol'], ['plainpied', 'Plain-pied'], ['nonMitoyen', 'Non mitoyenne'], ['sansTravaux', 'Sans travaux'], ['logement2', '2 logements'], ['elimOk', 'Masquer les éliminatoires']].map(([k, l]) => `<label><input type="checkbox" data-fb="${k}" ${F[k] ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
+    <div class="fld" style="grid-column:1/-1"><span>DPE</span>${multi('dpe', 'ABCDEFG'.split('').map(x => [x, x]), F.dpe)}</div>
+    <h4>Suivi</h4>
+    <div class="fld"><label>Visite</label><select class="inp" data-f="visite"><option value="">Indifférent</option><option value="oui" ${F.visite === 'oui' ? 'selected' : ''}>Visités</option><option value="non" ${F.visite === 'non' ? 'selected' : ''}>Non visités</option></select></div>
+    <div class="fld"><label>Ajouté par</label><select class="inp" data-f="auteur"><option value="">Tout le monde</option>${users.map(u => `<option value="${esc(u.k)}" ${F.auteur === u.k ? 'selected' : ''}>${esc(u.n)}</option>`).join('')}</select></div>
+    <div class="fld" style="grid-column:1/-1"><span>Plateformes</span>${multi('plateformes', plats, F.plateformes)}</div>
+    <div class="row" style="grid-column:1/-1"><button class="btn" id="reset">Effacer les filtres</button></div>
+  </div>
+  <p class="count" aria-live="polite">${res.length} annonce${res.length > 1 ? 's' : ''} sur ${all.length}${SEL.size ? ` · <b>${SEL.size} sélectionnée${SEL.size > 1 ? 's' : ''}</b>` : ''} · <a href="#" id="selall">${res.length && res.every(a => SEL.has(a.id)) ? 'Tout désélectionner' : 'Tout sélectionner'}</a></p>
+  ${!all.length ? `<div class="card empty"><p><b>Aucune annonce pour l'instant.</b></p><p>Ajoute la première avec « + Ajouter une annonce », ou importe le corpus de départ dans <a href="#reglages">Réglages</a>.</p></div>` : !res.length ? `<div class="card empty">Aucune annonce ne correspond aux filtres. <a href="#" id="reset2">Effacer les filtres</a></div>` : F.view === 'tableau' ? tableHtml(res) : `<div class="cards">${res.map(cardHtml).join('')}</div>`}
+  </div>${selbarHtml()}`;
+  bindListe(res);
+}
+function tableHtml(res) {
+  return `<div class="tablebox"><table class="tbl"><thead><tr><th></th><th>Id</th><th>Lieu</th><th>Prix</th><th>€/m²</th><th>Surf.</th><th>Ch.</th><th>Terrain</th><th>WC</th><th>Piscine</th><th>Garage</th><th>Clim</th><th>Secteur</th><th>Julia</th><th>503e</th><th>Score</th><th>Avis</th></tr></thead><tbody>
+  ${res.map(a => { const x = an(a), s = x.secteur; return `<tr data-href="#fiche/${encodeURIComponent(a.id)}" style="cursor:pointer"><td><input type="checkbox" data-sel="${esc(a.id)}" ${SEL.has(a.id) ? 'checked' : ''} aria-label="Sélectionner"></td><td><b>${esc(a.id)}</b></td><td>${esc(lieu(a))}</td><td class="num">${eur(prixActuel(a))}</td><td class="num">${x.m2 ? nf.format(x.m2) : '—'}</td><td class="num">${a.surface ?? '—'}</td><td class="num">${a.chambres ?? '—'}</td><td class="num">${a.terrain ? nf.format(a.terrain) : '—'}</td><td class="num">${a.wc ?? '—'}</td><td>${a.piscine === true ? 'oui' : a.piscine === 'hors-sol' ? 'hors-sol' : '—'}</td><td>${a.garage === true ? 'oui' : a.garage ? 'place' : '—'}</td><td>${a.clim === 'réversible' ? 'rév.' : a.clim || '—'}</td><td>${verdictPill(a)}</td><td class="num">${s && s.julia[0] && s.julia[0].min ? s.julia[0].min + ' min' : '—'}</td><td class="num">${s && s.rt ? s.rt[0] + '–' + s.rt[1] : '—'}</td><td><span class="score ${scoreCls(x.score)}">${x.score}</span></td><td>${marksHtml(a.id)}</td></tr>`; }).join('')}
+  </tbody></table></div>`;
+}
+function selbarHtml() {
+  if (!SEL.size) return '';
+  return `<div class="selbar" role="region" aria-label="Sélection"><b>${SEL.size} sélectionnée${SEL.size > 1 ? 's' : ''}</b>
+    <button class="btn sm" data-pdf="synth">PDF synthétique</button><button class="btn sm" data-pdf="detail">PDF détaillé</button><a class="btn sm" href="#synthese">Comparer</a><button class="btn sm ghost" id="selclear" style="color:inherit;border-color:rgba(255,255,255,.3)">Vider</button></div>`;
+}
+function bindSelbar() {
+  $$('[data-pdf]').forEach(b => b.onclick = () => printSel([...SEL], b.dataset.pdf));
+  const c = $('#selclear'); if (c) c.onclick = () => { SEL.clear(); saveSel(); route(true); };
+}
+function bindListe(res) {
+  let tm; $('#q').oninput = e => { clearTimeout(tm); tm = setTimeout(() => { F.q = e.target.value; saveF(); const p = e.target.selectionStart; vListe(); const q = $('#q'); q.focus(); q.setSelectionRange(p, p); }, 250); };
+  $('#statut').onchange = e => { F.statut = e.target.value; saveF(); vListe(); };
+  $('#sort').onchange = e => { F.sort = e.target.value; F.dir = ['prix', 'm2', 'julia', 'rt', 'id'].includes(F.sort) ? 1 : -1; saveF(); vListe(); };
+  $('#dir').onclick = () => { F.dir = -F.dir; saveF(); vListe(); };
+  $('#tgf').onclick = () => { LS.set('mn-showf', !LS.get('mn-showf', false)); vListe(); };
+  $$('[data-view]').forEach(b => b.onclick = () => { F.view = b.dataset.view; saveF(); vListe(); });
+  $$('[data-f]').forEach(i => i.onchange = () => { F[i.dataset.f] = i.value; saveF(); vListe(); });
+  $$('[data-fb]').forEach(i => i.onchange = () => { F[i.dataset.fb] = i.checked; saveF(); vListe(); });
+  $$('[data-multi]').forEach(i => i.onchange = () => { const k = i.dataset.multi; F[k] = $$(`[data-multi="${k}"]:checked`).map(x => x.value); saveF(); vListe(); });
+  const reset = () => { const keep = { sort: F.sort, dir: F.dir, view: F.view }; F = Object.assign({}, DEF_F, keep); saveF(); vListe(); };
+  if ($('#reset')) $('#reset').onclick = reset; if ($('#reset2')) $('#reset2').onclick = e => { e.preventDefault(); reset(); };
+  $('#selall').onclick = e => { e.preventDefault(); const all = res.every(a => SEL.has(a.id)); res.forEach(a => all ? SEL.delete(a.id) : SEL.add(a.id)); saveSel(); vListe(); };
+  $$('[data-sel]').forEach(c => { c.onclick = e => e.stopPropagation(); c.onchange = () => { c.checked ? SEL.add(c.dataset.sel) : SEL.delete(c.dataset.sel); saveSel(); const y = scrollY; vListe(); scrollTo(0, y); }; });
+  $$('tr[data-href]').forEach(r => r.onclick = () => location.hash = r.dataset.href);
+  bindSelbar();
+}
+
+/* ================================================================ carte */
+const MAP = { map: null };
+const IGN = (layer, fmt) => `https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=${layer}&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILECOL={x}&TILEROW={y}&FORMAT=${fmt}`;
+const JOC = { 'Très bien': '#1b6b45', 'Bien': '#3f9b5a', 'Correct': '#8bb33f', 'Mitigé': '#e0a91f', 'Méfiance': '#e07a1f', 'À éviter': '#d2452f', 'Fortement déconseillé': '#7a1f1f' };
+const LVC = { 'Critique': '#7d1d3f', 'Très élevé': '#c2412e', 'Élevé': '#d27b2c', 'Vigilance': '#b08f1c', 'Faible': '#3f7f4f' };
+function baseLayers() {
+  return { 'Plan IGN': L.tileLayer(IGN('GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2', 'image/png'), { maxZoom: 19, attribution: '© IGN Géoplateforme' }),
+    'Photos aériennes': L.tileLayer(IGN('ORTHOIMAGERY.ORTHOPHOTOS', 'image/jpeg'), { maxZoom: 19, attribution: '© IGN Géoplateforme' }) };
+}
+function overlayZones(group, opts = {}) {
+  REF.zones.forEach(z => { const c = LVC[z.lv]; const p = L.polygon(z.p, { color: c, weight: z.qpv ? 2 : 1.3, dashArray: z.qpv ? null : '5 4', fillColor: c, fillOpacity: z.qpv ? .3 : (z.lv === 'Faible' ? .04 : .15) }); p.bindTooltip(`<b>${esc(z.n)}</b><br>${esc(z.lv)} · ${String(z.ix).replace('.', ',')}${z.qpv ? ' · quartier prioritaire' : ''}`, { sticky: true }); group.addLayer(p); });
+}
+function overlayJo(group) {
+  REF.jo.forEach(j => { const m = L.circleMarker([j.lat, j.lon], { radius: 8, color: '#fff', weight: 2, fillColor: JOC[j.av], fillOpacity: 1 }); m.bindTooltip(`<b>Jo · ${esc(j.n)}</b><br>${esc(j.av)}`); group.addLayer(m); });
+  REF.mymaps.forEach(s => { const c = { 'Favorable': '#1b6b45', 'À voir sur place': '#e0a91f', 'Vigilance renforcée': '#c2412e' }[s.v]; const m = L.marker([s.lat, s.lon], { icon: L.divIcon({ className: '', html: `<div style="width:14px;height:14px;transform:rotate(45deg);background:#fff;border:3px solid ${c}"></div>`, iconSize: [14, 14] }) }); m.bindTooltip(`<b>Notre secteur · ${esc(s.n)}</b><br>${esc(s.v)}`); group.addLayer(m); });
+}
+function overlayPoints(group) {
+  const P = REF.points, sq = (t, c) => L.divIcon({ className: '', html: `<div style="width:22px;height:22px;border-radius:5px;background:${c};color:#fff;font:800 11px Manrope,sans-serif;display:grid;place-items:center;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.3)">${t}</div>`, iconSize: [22, 22] });
+  [['gare', 'G', '#333'], ['tgv', 'TGV', '#333'], ['ifsi', 'H', '#1F5FA8'], ['rt', 'RT', '#4a5d23'], ['aero', '✈', '#555'], ['LS', 'LS', '#3C5C8F'], ['ST', 'ST', '#3C5C8F'], ['SV', 'SV', '#3C5C8F']].forEach(([k, t, c]) => { const p = P[k]; group.addLayer(L.marker([p.lat, p.lon], { icon: sq(t, c) }).bindTooltip(esc(p.n))); });
+}
+function pinIcon(a, n) {
+  const v = verdictOf(a), mk = markOf(a.id, ME.key), c = VCOL[v] || '#7d8593';
+  return L.divIcon({ className: '', html: `<div class="pin ${mk}" style="background:${c}"><span>${esc(n)}</span></div>`, iconSize: [30, 30], iconAnchor: [15, 30], popupAnchor: [0, -28] });
+}
+function popupHtml(a) { const x = an(a); return `<div class="pop">${photo(a.id) ? `<img src="${esc(photo(a.id))}" alt="" referrerpolicy="no-referrer">` : ''}<b>${esc(a.id)} · ${eur(prixActuel(a))}</b><span class="small">${esc(lieu(a))}<br>${a.surface || '?'} m² · ${a.chambres ?? '?'} ch. · terrain ${a.terrain ? nf.format(a.terrain) : '?'} m²</span><span>${verdictPill(a)} <span class="score ${scoreCls(x.score)}" style="height:22px;min-width:34px">${x.score}</span></span>${x.secteur && x.secteur.prec !== 'adresse' && x.secteur.prec !== 'gps' ? `<span class="small muted">Position approximative (${x.secteur.prec})</span>` : ''}<a class="btn sm primary" href="#fiche/${encodeURIComponent(a.id)}">Ouvrir la fiche</a></div>`; }
+function placed(arr) {        // écarte légèrement les annonces placées au même centre de quartier
+  const byKey = {}; return arr.map(a => { const l = an(a).loc; if (!l) return null; const k = l.lat.toFixed(4) + ',' + l.lon.toFixed(4); const i = byKey[k] = (byKey[k] || 0) + 1; const ang = i * 2.4, r = (l.prec === 'adresse' || l.prec === 'gps') ? 0 : (i - 1) ? 0.0011 * Math.sqrt(i - 1) : 0; return { a, lat: l.lat + r * Math.sin(ang), lon: l.lon + r * Math.cos(ang) * 1.38, loc: l }; }).filter(Boolean);
+}
+function vCarte() {
+  const lay = LS.get('mn-layers', { ann: true, qpv: true, jo: false, pts: true, ids: false });
+  $('#app').innerHTML = `<div class="mapwrap"><div id="map" role="application" aria-label="Carte des annonces"></div><aside class="mapside">
+    <div class="hd"><div class="row" style="justify-content:space-between"><b>Carte des annonces</b><span class="small muted" id="mcount"></span></div>
+      <div class="layers">${[['ann', 'Annonces'], ['qpv', 'Zones de sécurité'], ['jo', 'Avis de Jo et nos secteurs'], ['pts', 'Écoles, gare, IFSI, 503e'], ['ids', 'Identifiants']].map(([k, l]) => `<label><input type="checkbox" data-lay="${k}" ${lay[k] ? 'checked' : ''}>${l}</label>`).join('')}</div>
+      <div class="small muted">Couleur : <span class="legend-dot" style="background:${VCOL['Favorable']}"></span>favorable <span class="legend-dot" style="background:${VCOL['À voir sur place']}"></span>à voir <span class="legend-dot" style="background:${VCOL['Vigilance renforcée']}"></span>vigilance · contour doré = mon favori. Filtres de la liste appliqués.</div>
+    </div><div class="mlist" id="mlist"></div></aside></div>`;
+  if (MAP.map) { MAP.map.remove(); MAP.map = null; }
+  const map = L.map('map', { zoomControl: true, preferCanvas: false }).setView([43.836, 4.37], 12);
+  const bl = baseLayers(); bl['Plan IGN'].addTo(map); L.control.layers(bl, null, { position: 'topleft' }).addTo(map); L.control.scale({ imperial: false }).addTo(map);
+  MAP.map = map; MAP.g = { zones: L.layerGroup(), jo: L.layerGroup(), pts: L.layerGroup(), ann: L.layerGroup(), circ: L.layerGroup().addTo(map) };
+  overlayZones(MAP.g.zones); overlayJo(MAP.g.jo); overlayPoints(MAP.g.pts);
+  const apply = () => { const l = LS.get('mn-layers', lay); [['qpv', 'zones'], ['jo', 'jo'], ['pts', 'pts'], ['ann', 'ann']].forEach(([k, g]) => l[k] ? MAP.g[g].addTo(map) : map.removeLayer(MAP.g[g])); };
+  $$('[data-lay]').forEach(i => i.onchange = () => { const l = LS.get('mn-layers', lay); l[i.dataset.lay] = i.checked; LS.set('mn-layers', l); apply(); if (i.dataset.lay === 'ids') mapRefresh(); });
+  apply(); mapRefresh(true);
+  setTimeout(() => map.invalidateSize(), 80);
+}
+function mapRefresh(fit) {
+  const map = MAP.map; if (!map) return; const g = MAP.g.ann; g.clearLayers(); MAP.g.circ.clearLayers(); MAP.mk = {};
+  const ids = LS.get('mn-layers', {}).ids;
+  const res = sorted(list().filter(a => passes(a, F))), pl = placed(res), none = res.filter(a => !an(a).loc);
+  pl.forEach(({ a, lat, lon, loc }) => {
+    const m = L.marker([lat, lon], { icon: pinIcon(a, shortId(a.id)), title: a.id, riseOnHover: true }).bindPopup(popupHtml(a));
+    if (ids) m.bindTooltip(esc(a.id), { permanent: true, direction: 'right', offset: [10, -16], className: 'maplabel' });
+    m.on('popupopen', () => { MAP.g.circ.clearLayers(); if (loc.r >= 300) MAP.g.circ.addLayer(L.circle([loc.lat, loc.lon], { radius: loc.r, color: '#3C5C8F', weight: 1, dashArray: '4 4', fillOpacity: .05 })); $$('.mitem').forEach(x => x.classList.toggle('on', x.dataset.id === a.id)); });
+    g.addLayer(m); MAP.mk[a.id] = m;
+  });
+  if (fit && pl.length) { const b = L.latLngBounds(pl.map(p => [p.lat, p.lon])); map.fitBounds(b.pad(0.15), { maxZoom: 14 }); }
+  $('#mcount').textContent = `${pl.length} placée${pl.length > 1 ? 's' : ''}${none.length ? ` · ${none.length} non localisée${none.length > 1 ? 's' : ''}` : ''}`;
+  $('#mlist').innerHTML = res.map(a => { const x = an(a); return `<button class="mitem" data-id="${esc(a.id)}">${photo(a.id) ? `<img src="${esc(photo(a.id))}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<span class="noimg"></span>'}<span><b>${esc(a.id)} · ${eur(prixActuel(a))}</b><small>${esc(lieu(a))} · ${a.surface || '?'} m² · ${a.chambres ?? '?'} ch.</small><small>${verdictPill(a)} ${x.loc ? (x.loc.prec === 'adresse' || x.loc.prec === 'gps' ? 'adresse exacte' : 'position ' + x.loc.prec) : '<b style="color:var(--bad)">non localisée</b>'}</small></span></button>`; }).join('') || '<p class="empty">Aucune annonce.</p>';
+  $$('.mitem').forEach(b => b.onclick = () => { const m = MAP.mk[b.dataset.id]; if (m) { map.setView(m.getLatLng(), Math.max(map.getZoom(), 14)); m.openPopup(); } else location.hash = '#fiche/' + encodeURIComponent(b.dataset.id); });
+}
+
+/* ================================================================ fiche */
+const FIELDS = [['prix', 'Prix (€)', 'n'], ['surface', 'Surface (m²)', 'n'], ['terrain', 'Terrain (m²)', 'n'], ['pieces', 'Pièces', 'n'], ['chambres', 'Chambres', 'n'], ['sdb', 'Salles de bain', 'n'], ['sde', "Salles d'eau", 'n'], ['wc', 'WC', 'n'], ['places', 'Places de stationnement', 'n'], ['annee', 'Année', 'n'], ['dpe', 'DPE', ['', 'A', 'B', 'C', 'D', 'E', 'F', 'G']], ['taxe', 'Taxe foncière (€)', 'n'],
+  ['piscine', 'Piscine', [['', '?'], ['true', 'oui'], ['hors-sol', 'hors-sol'], ['false', 'non']]], ['garage', 'Garage', [['', '?'], ['true', 'oui'], ['garage ou place', 'garage ou place'], ['false', 'non']]], ['clim', 'Climatisation', [['', '?'], ['réversible', 'réversible'], ['oui', 'oui (type ?)'], ['non', 'non']]],
+  ['cave', 'Cave / sous-sol', [['', '?'], ['true', 'oui'], ['false', 'non']]], ['plainpied', 'Plain-pied', [['', '?'], ['true', 'oui'], ['false', 'non']]], ['mitoyen', 'Mitoyenneté', [['', '?'], ['false', 'non mitoyenne'], ['par le garage', 'par le garage'], ['true', 'mitoyenne']]],
+  ['travaux', 'Travaux', [['', '?'], ['aucun', 'aucun'], ['à prévoir', 'à prévoir'], ['importants', 'importants']]], ['espacePlus', 'Bureau / espace en plus', [['', '?'], ['true', 'oui'], ['false', 'non']]], ['logement2', '2e logement', [['', '?'], ['true', 'oui'], ['false', 'non']]], ['occupe', 'Vendu occupé', [['', '?'], ['true', 'oui'], ['false', 'non']]], ['viager', 'Viager', [['', 'non'], ['true', 'oui']]]];
+const fromSel = v => v === '' ? null : v === 'true' ? true : v === 'false' ? false : v;
+const toSel = v => v == null ? '' : String(v);
+function vFiche(id) {
+  const a = ann(id); if (!a) { $('#app').innerHTML = `<div class="wrap"><a class="backlink" href="#annonces">← Annonces</a><div class="card empty">Annonce introuvable.</div></div>`; return; }
+  const x = an(a), s = x.secteur, notes = Object.entries(DB.notes[id] || {}).sort((p, q) => q[1].t - p[1].t), vis = Object.entries(DB.visites[id] || {}).sort((p, q) => (q[1].date || '').localeCompare(p[1].date || ''));
+  const myM = markOf(id, ME.key), ph = Object.values(a.prixHist || {}).sort((p, q) => p.t - q.t);
+  const fact = (v, l, k) => `<div class="fact ${a.champs && a.champs[k] === 'déduit' ? 'est' : ''}"><b>${v ?? '—'}</b><span>${l}</span></div>`;
+  const ic = ok => ok === true ? '<span class="ic y">✓</span>' : ok === false ? '<span class="ic n">✕</span>' : '<span class="ic u">?</span>';
+  const vcls = s ? { 'Favorable': 'good', 'À voir sur place': 'warn', 'Vigilance renforcée': 'bad' }[s.verdict] || 'neu' : 'neu';
+  const SN = { LS: 'La Salle', ST: 'St-Stanislas', SV: 'St-Vincent' };
+  $('#app').innerHTML = `<div class="wrap">
+  <a class="backlink" href="#annonces">← Annonces</a>
+  <div class="page-h"><div><div class="eyebrow">${esc(a.id)} · ajouté par ${esc(a.by || '?')} le ${dfmt(a.created)}</div><h1>${esc(lieu(a))}</h1><p class="muted" style="margin:4px 0 0">${esc(a.titre || '')}</p></div>
+    <div class="row"><label class="btn sm"><input type="checkbox" id="fsel" ${SEL.has(id) ? 'checked' : ''} style="accent-color:var(--indigo-2)"> Sélectionner</label><button class="btn sm" data-pdf1="detail">PDF de cette fiche</button><a class="btn sm" href="#carte" id="tomap">Voir sur la carte</a></div></div>
+  <div class="fiche"><div class="col">
+    <div class="gallery">${photoHtml(id)}<span class="idtag">${esc(id)}</span></div>
+    <div class="card pad"><div class="row" style="justify-content:space-between"><div class="price" style="font-size:28px">${eur(prixActuel(a))}${x.m2 ? ` <small>${nf.format(x.m2)} €/m²</small>` : ''}</div><span class="score ${scoreCls(x.score)}" title="Score de correspondance sur 100">${x.score}/100</span></div>
+      <div class="links" style="margin-top:8px">${linksHtml(a)}</div>
+      ${new Set(ph.map(h => h.prix)).size > 1 ? `<p class="small muted" style="margin:8px 0 0">Historique : ${ph.map(h => `${dfmt(h.t)} ${eur(h.prix)} (${esc(h.site)})`).join(' → ')}</p>` : ''}
+      <details style="margin-top:10px"><summary class="small" style="cursor:pointer;font-weight:700">Ajouter un lien (doublon sur une autre plateforme) ou mettre à jour un prix</summary>
+        <form id="f-link" class="row" style="margin-top:8px"><input class="inp" id="lk-url" type="url" placeholder="https://…" required style="flex:2 1 240px"><input class="inp" id="lk-prix" type="number" placeholder="Prix sur ce site (€)" style="flex:1 1 140px"><button class="btn sm primary">Enregistrer</button></form></details>
+    </div>
+    <div class="card pad"><div class="sec-h"><h2>Caractéristiques</h2><button class="btn sm" id="edit">Corriger</button></div>
+      <div class="facts">${fact(a.surface ? a.surface + ' m²' : null, 'surface', 'surface')}${fact(a.terrain ? nf.format(a.terrain) + ' m²' : null, 'terrain', 'terrain')}${fact(a.pieces, 'pièces', 'pieces')}${fact(a.chambres, 'chambres', 'chambres')}${fact(a.sdb, 'salles de bain', 'sdb')}${fact(a.sde, "salles d'eau", 'sde')}${fact(a.wc, 'WC', 'wc')}${fact(a.places, 'places', 'places')}${fact(a.annee, 'année', 'annee')}${fact(a.dpe, 'DPE', 'dpe')}${a.taxe ? fact(eur(a.taxe), 'taxe foncière', 'taxe') : ''}</div>
+      <div class="chips" style="margin-top:10px">${chipsHtml(a)}</div>
+      <form id="f-edit" class="editgrid" style="margin-top:12px" hidden>${FIELDS.map(([k, l, t]) => `<div class="fld"><label for="e-${k}">${l}</label>${t === 'n' ? `<input class="inp" id="e-${k}" type="number" value="${esc(a[k] ?? '')}">` : `<select class="inp" id="e-${k}">${t.map(o => Array.isArray(o) ? o : [o, o || '?']).map(([v, lab]) => `<option value="${esc(v)}" ${toSel(a[k]) === v ? 'selected' : ''}>${esc(lab)}</option>`).join('')}</select>`}</div>`).join('')}
+        <div class="fld"><label for="e-commune">Commune</label><select class="inp" id="e-commune">${REF.communes.map(c => `<option value="${c.c}" ${a.commune === c.c ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select></div>
+        <div class="fld"><label for="e-quartier">Quartier (Nîmes)</label><select class="inp" id="e-quartier"><option value="">—</option>${REF.quartiers.map(q => `<option value="${q.c}" ${a.quartier === q.c ? 'selected' : ''}>${esc(q.n)}</option>`).join('')}</select></div>
+        <div class="fld" style="grid-column:1/-1"><label for="e-titre">Titre</label><input class="inp" id="e-titre" value="${esc(a.titre || '')}"></div>
+        <div class="row" style="grid-column:1/-1"><button class="btn primary">Enregistrer les corrections</button><span class="small muted">Les valeurs suivies de ~ ont été déduites du texte.</span></div></form>
+    </div>
+    <div class="card pad"><div class="sec-h"><h2>Nos critères</h2></div><div class="crit">${x.crit.map(c => `<div>${ic(c.ok)}<span>${esc(c.label)}${c.elim ? '' : ' <span class="small muted">(souhaité)</span>'}</span><span class="small muted">${typeof c.val === 'number' ? nf.format(c.val) : c.val != null && c.val !== true && c.val !== false ? esc(c.val) : ''}</span></div>`).join('')}</div></div>
+    <div class="card pad"><div class="sec-h"><h2>Avis</h2></div>
+      ${x.atouts.length ? `<b class="small" style="color:var(--good)">Atouts</b><ul class="av">${x.atouts.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+      ${x.vigilance.length ? `<b class="small" style="color:var(--bad);display:block;margin-top:8px">Points de vigilance</b><ul class="av">${x.vigilance.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+      ${x.aSavoir.length ? `<b class="small muted" style="display:block;margin-top:8px">À savoir</b><ul class="av">${x.aSavoir.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}</div>
+    ${a.description ? `<div class="card pad"><div class="sec-h"><h2>Texte de l'annonce</h2></div><details><summary class="small" style="cursor:pointer;font-weight:700">Afficher le texte lu</summary><p style="white-space:pre-wrap;font-size:13.5px">${esc(a.description)}</p></details></div>` : ''}
+  </div><div class="col">
+    <div class="card pad"><div class="sec-h"><h2>Notre avis</h2></div>
+      <div class="statusbar"><button class="stbtn fav" data-st="fav" aria-pressed="${myM === 'fav'}">★ Favori</button><button class="stbtn rej" data-st="rej" aria-pressed="${myM === 'rej'}">✕ Rejeter</button></div>
+      <div class="mk-row small">${usersList().map(u => { const m = markOf(id, u.k); return `<span>${avatar(u.k, u.n)} ${esc(u.n)} : <b>${m === 'fav' ? 'favori' : m === 'rej' ? 'rejeté' : 'pas d\'avis'}</b></span>`; }).join('')}</div>
+    </div>
+    <div class="card pad"><div class="sec-h"><h2>Secteur et sécurité</h2></div>
+      ${s ? `<div class="verdict ${vcls}"><div><b>${esc(s.verdict)}</b><div class="small">${esc(s.raisons.join(' · ') || '')}</div><div class="small muted" style="margin-top:4px">Analyse ${PREC[s.prec]}.</div></div></div>
+      <div class="minimap" id="minimap" style="margin-top:10px"></div>
+      ${s.nimes ? `<h3 class="small" style="margin:12px 0 4px">Zones de ta carte sécuritaire (moins de 1,5 km)</h3><div class="zl">${s.zones.filter(z => z.d <= 1500).slice(0, 7).map(z => `<div><span><span class="legend-dot" style="background:${LVC[z.lv]}"></span>${esc(z.n)}${z.qpv ? ' <span class="small muted">(QPV)</span>' : ''}</span><span class="num">${esc(z.lv.toLowerCase())} ${String(z.ix).replace('.', ',')} · ${z.d === 0 ? 'dedans' : z.d + ' m'}</span></div>`).join('') || '<div>Aucune zone.</div>'}</div>
+      <h3 class="small" style="margin:12px 0 4px">Avis de Jo (secteurs proches)</h3><div class="zl">${s.jo.map(j => `<div><span><span class="legend-dot" style="background:${JOC[j.av]}"></span>${esc(j.n)}</span><span>${esc(j.av)} · ${j.d} m</span></div>`).join('')}</div>
+      ${s.my ? `<p class="small" style="margin:8px 0 0">Notre secteur My Maps : <b>${esc(s.my.n)}</b> (${esc(s.my.v.toLowerCase())}, ${s.my.d} m).</p>` : ''}` : `<p class="small" style="margin:10px 0 0">${esc(s.quartier || '')} : ${x.commune && x.commune.del != null ? `délinquance enregistrée ${String(x.commune.del).replace('.', ',')} faits / 1 000 hab. (moyenne 48,4).` : 'pas de donnée de délinquance.'} ${x.commune && x.commune.gare ? `Gare de Nîmes à ~${x.commune.gare} min en voiture.` : ''}</p>`}
+      ${s.bou ? `<p class="small" style="margin:8px 0 0">Boussole : domicile « ${esc(s.bou.n)} » à ${s.bou.d} m · meilleure combinaison ${esc(s.bou.best)} · score ${s.bou.score}.</p>` : ''}` : `<p class="warnbox">Bien non localisé : indique le quartier (Corriger) ou l'adresse exacte ci-dessous.</p>`}
+    </div>
+    ${s ? `<div class="card pad"><div class="sec-h"><h2>Trajets estimés</h2><span class="small muted">modèle Boussole</span></div><div class="zl">
+      <div><span>Gare de Nîmes</span><span>${s.gare.km} km · ${s.nimes ? '~' + s.gare.walk + ' min à pied (' + esc(s.gare.cat) + ')' : esc(s.gare.cat)}</span></div>
+      ${s.ecoles.map(e => `<div><span>École ${SN[e.k]}</span><span>${e.d} km${e.car ? ' · ' + e.car[0] + '–' + e.car[1] + ' min en voiture' : ''}</span></div>`).join('')}
+      ${s.julia.filter(j => j.min).map(j => `<div><span>Julia : domicile → ${SN[j.k]} → IFSI</span><span>~${j.min} min (pire ${j.pire})</span></div>`).join('')}
+      ${s.ifsi ? `<div><span>IFSI direct en voiture</span><span>${s.ifsi[0]}–${s.ifsi[1]} min</span></div>` : ''}
+      ${s.rt ? `<div><span>Mathieu : 503e RT en voiture</span><span>${s.rt[0]}–${s.rt[1]} min${s.rtKm ? ' · ' + String(s.rtKm).replace('.', ',') + ' km' : ''}</span></div>` : ''}
+      ${s.veloRT ? `<div><span>Mathieu : 503e RT à vélo</span><span>~${s.veloRT} min</span></div>` : ''}</div>
+      <p class="small muted" style="margin:6px 0 0">Heures de pointe d'un jour scolaire, d'après les relevés de la Boussole. ${s.fiab > 4 ? 'Point éloigné des relevés : estimation moins fiable.' : ''}</p></div>` : ''}
+    <div class="card pad"><div class="sec-h"><h2>Adresse exacte</h2></div>
+      ${a.adresseGeo ? `<p style="margin:0 0 8px"><b>${esc(a.adresseGeo.label)}</b><br><span class="small muted">saisie par ${esc(a.adresseGeo.by || '?')} le ${dfmt(a.adresseGeo.t)}${a.adresseGeo.note ? ' · ' + esc(a.adresseGeo.note) : ''}</span></p>` : `<p class="small muted" style="margin:0 0 8px">Inconnue : l'analyse se fait ${x.loc ? PREC[x.loc.prec] : 'impossible (bien non localisé)'}.</p>`}
+      <div style="position:relative"><div class="row"><input class="inp" id="addr" placeholder="ex. 12 chemin des Alpins, Nîmes — ou 43.851, 4.388" autocomplete="off" style="flex:1 1 220px"><button class="btn sm" id="addr-go">Chercher</button>${a.adresseGeo ? '<button class="btn sm ghost" id="addr-del">Effacer</button>' : ''}</div><div class="sugg" id="addr-sugg" hidden role="listbox"></div></div>
+      <p class="small muted" id="addr-msg" style="margin:6px 0 0">L'analyse du secteur et des trajets est recalculée dès l'enregistrement.</p></div>
+    <div class="card pad"><div class="sec-h"><h2>Contact</h2><button class="btn sm" id="ct-edit">Modifier</button></div>
+      <div class="zl"><div><span>Agence</span><b>${esc(a.agence || '—')}</b></div><div><span>Agent</span><b>${esc(a.agent || '—')}</b></div><div><span>Téléphone</span><b>${a.tel ? a.tel.split(' / ').map(t => `<a href="tel:${esc(t.replace(/\s/g, ''))}">${esc(t)}</a>`).join(' / ') : '—'}</b></div><div><span>E-mail</span><b>${a.email ? `<a href="mailto:${esc(a.email)}">${esc(a.email)}</a>` : '—'}</b></div><div><span>Référence</span><b>${esc(a.ref || '—')}</b></div></div>
+      <form id="f-ct" class="editgrid" style="margin-top:10px" hidden>${[['agence', 'Agence'], ['agent', 'Agent'], ['tel', 'Téléphone'], ['email', 'E-mail'], ['ref', 'Référence']].map(([k, l]) => `<div class="fld"><label for="c-${k}">${l}</label><input class="inp" id="c-${k}" value="${esc(a[k] || '')}"></div>`).join('')}<div class="row" style="grid-column:1/-1"><button class="btn primary sm">Enregistrer</button></div></form></div>
+    <div class="card pad"><div class="sec-h"><h2>Visites</h2></div>
+      <div class="notes">${vis.map(([k, v]) => `<div class="note"><div class="h">${avatar(v.k, v.by)}<b>${esc(v.by)}</b> · visite du ${dfmt(v.date)}${v.k === ME.key ? ` <button class="btn sm ghost" data-delvis="${k}" style="margin-left:auto">Supprimer</button>` : ''}</div>${v.txt ? `<p>${esc(v.txt)}</p>` : ''}</div>`).join('') || '<p class="small muted" style="margin:0">Pas encore visité.</p>'}</div>
+      <form id="f-vis" class="grid" style="margin-top:10px"><div class="row"><input class="inp" type="date" id="v-date" required style="width:auto"><input class="inp" id="v-txt" placeholder="Impressions (facultatif)" style="flex:1 1 200px"></div><button class="btn sm">Noter une visite</button></form></div>
+    <div class="card pad"><div class="sec-h"><h2>Notes</h2></div>
+      <div class="notes">${notes.map(([k, n]) => `<div class="note"><div class="h">${avatar(n.k, n.by)}<b>${esc(n.by)}</b> · ${dtfmt(n.t)}${n.k === ME.key ? ` <button class="btn sm ghost" data-delnote="${k}" style="margin-left:auto">Supprimer</button>` : ''}</div><p>${esc(n.txt)}</p></div>`).join('') || '<p class="small muted" style="margin:0">Aucune note.</p>'}</div>
+      <form id="f-note" class="grid" style="margin-top:10px"><textarea class="inp" id="n-txt" maxlength="3000" placeholder="Ta note (signée ${esc(ME.name)})" required></textarea><button class="btn sm primary">Ajouter la note</button></form></div>
+    <div class="card pad"><div class="sec-h"><h2>Photo</h2></div><div class="row"><label class="btn sm">Choisir une image<input type="file" accept="image/*" id="ph-file" hidden></label><input class="inp" id="ph-url" placeholder="ou coller l'adresse d'une image" style="flex:1 1 200px"><button class="btn sm" id="ph-go">OK</button></div></div>
+  </div></div></div>${selbarHtml()}`;
+  bindFiche(a, x);
+}
+function bindFiche(a, x) {
+  const id = a.id, s = x.secteur;
+  $('#fsel').onchange = e => { e.target.checked ? SEL.add(id) : SEL.delete(id); saveSel(); route(true); };
+  $('[data-pdf1]').onclick = () => printSel([id], 'detail');
+  $('#tomap').onclick = () => { setTimeout(() => { const m = MAP.mk && MAP.mk[id]; if (m) { MAP.map.setView(m.getLatLng(), 15); m.openPopup(); } }, 400); };
+  $$('[data-st]').forEach(b => b.onclick = async () => { const cur = markOf(id, ME.key), v = cur === b.dataset.st ? '' : b.dataset.st; await STORE.set(`marks/${id}/${ME.key}`, v ? { s: v, t: Date.now() } : null); toast(v === 'fav' ? 'Ajouté à tes favoris' : v === 'rej' ? 'Rejeté (reste consultable)' : 'Avis retiré'); });
+  $('#edit').onclick = () => { $('#f-edit').hidden = !$('#f-edit').hidden; };
+  $('#f-edit').onsubmit = async e => {
+    e.preventDefault(); const up = {}, champs = Object.assign({}, a.champs || {});
+    FIELDS.forEach(([k, , t]) => { const el = $('#e-' + k); let v = t === 'n' ? (el.value === '' ? null : +el.value) : fromSel(el.value); if (k === 'viager' && v == null) v = null; if (JSON.stringify(v ?? null) !== JSON.stringify(a[k] ?? null)) { up[k] = v; champs[k] = 'saisi'; } });
+    ['commune', 'quartier', 'titre'].forEach(k => { const v = $('#e-' + k).value || null; if (v !== (a[k] || null)) { up[k] = v; champs[k] = 'saisi'; } });
+    if (up.prix != null) { const ph = Object.assign({}, a.prixHist || {}); ph['p' + Date.now()] = { t: Date.now(), prix: up.prix, site: 'saisie' }; up.prixHist = ph; }
+    if (!Object.keys(up).length) { toast('Aucun changement'); return; }
+    up.champs = champs; up.maj = { by: ME.name, t: Date.now() };
+    await STORE.update('annonces/' + id, up); logj('a corrigé ' + Object.keys(up).filter(k => !['champs', 'maj', 'prixHist'].includes(k)).join(', '), id); toast('Corrections enregistrées');
+  };
+  $('#f-link').onsubmit = async e => {
+    e.preventDefault(); const url = E.cleanUrl($('#lk-url').value), prix = +$('#lk-prix').value || null, site = E.platform(url);
+    const L2 = Object.assign({}, a.liens || {}); const key = Object.keys(L2).find(k => L2[k].url === url) || 'l' + Date.now();
+    const old = L2[key]; L2[key] = { site, url, prix: prix || (old && old.prix) || null, vu: Date.now(), by: ME.name };
+    const up = { liens: L2 };
+    if (prix && (!old || old.prix !== prix)) { const ph = Object.assign({}, a.prixHist || {}); ph['p' + Date.now()] = { t: Date.now(), prix, site }; up.prixHist = ph; }
+    await STORE.update('annonces/' + id, up); logj('a ajouté un lien ' + site, id); toast('Lien enregistré');
+  };
+  // adresse
+  const inp = $('#addr'), box = $('#addr-sugg'), msg = t => $('#addr-msg').textContent = t;
+  let SUG = [];
+  const show = arr => { SUG = arr; box.innerHTML = arr.map((p, i) => `<button type="button" data-i="${i}"><span>${esc(p.label)}</span><small>${esc((p.cp || '') + ' ' + (p.commune || ''))}${p.note ? ' · ' + esc(p.note) : ''}</small></button>`).join(''); box.hidden = !arr.length; $$('button', box).forEach(b => b.onclick = () => saveAddr(SUG[+b.dataset.i])); };
+  const search = async () => { const q = inp.value.trim(); if (q.length < 3) { show([]); return; } try { await banReady(); } catch (e) { msg('Base d\'adresses indisponible : vérifie la connexion.'); return; } const r = E.searchAddr(q); if (!r.length) msg('Adresse introuvable dans la base (Nîmes et 16 km autour). Vérifie l\'orthographe ou saisis des coordonnées GPS.'); show(r); };
+  let tm; inp.oninput = () => { clearTimeout(tm); tm = setTimeout(search, 250); };
+  $('#addr-go').onclick = search;
+  inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); if (SUG[0]) saveAddr(SUG[0]); else search(); } };
+  async function saveAddr(p) {
+    show([]); const g = { label: p.label, lat: +p.lat.toFixed(6), lon: +p.lon.toFixed(6), gps: !!p.gps, note: p.note || '', insee: p.insee || '', by: ME.name, t: Date.now() };
+    const up = { adresseGeo: g, adresse: p.label };
+    const com = REF.communes.find(c => c.insee === p.insee); if (com && com.c !== a.commune) up.commune = com.c;
+    await STORE.update('annonces/' + id, up); logj('a saisi l\'adresse exacte', id); toast('Adresse enregistrée : analyse recalculée');
+  }
+  if ($('#addr-del')) $('#addr-del').onclick = async () => { await STORE.update('annonces/' + id, { adresseGeo: null, adresse: null }); toast('Adresse effacée'); };
+  // contact
+  $('#ct-edit').onclick = () => $('#f-ct').hidden = !$('#f-ct').hidden;
+  $('#f-ct').onsubmit = async e => { e.preventDefault(); const up = {}; ['agence', 'agent', 'tel', 'email', 'ref'].forEach(k => up[k] = $('#c-' + k).value.trim() || null); const ch = Object.assign({}, a.champs || {}); Object.keys(up).forEach(k => ch[k] = 'saisi'); up.champs = ch; up.maj = { by: ME.name, t: Date.now() }; await STORE.update('annonces/' + id, up); logj('a modifié le contact', id); toast('Contact enregistré'); };
+  // visites, notes
+  $('#v-date').value = new Date().toISOString().slice(0, 10);
+  $('#f-vis').onsubmit = async e => { e.preventDefault(); await STORE.push('visites/' + id, { by: ME.name, k: ME.key, date: $('#v-date').value, txt: $('#v-txt').value.trim(), t: Date.now() }); logj('a noté une visite', id); toast('Visite enregistrée'); };
+  $$('[data-delvis]').forEach(b => b.onclick = () => STORE.remove(`visites/${id}/${b.dataset.delvis}`));
+  $('#f-note').onsubmit = async e => { e.preventDefault(); const t = $('#n-txt').value.trim(); if (!t) return; await STORE.push('notes/' + id, { by: ME.name, k: ME.key, t: Date.now(), txt: t }); toast('Note ajoutée'); };
+  $$('[data-delnote]').forEach(b => b.onclick = () => STORE.remove(`notes/${id}/${b.dataset.delnote}`));
+  // photo
+  $('#ph-file').onchange = async e => { const f = e.target.files[0]; if (!f) return; const d = await shrinkImage(URL.createObjectURL(f)); await STORE.set('photos/' + id, d); toast('Photo enregistrée'); };
+  $('#ph-go').onclick = async () => { const u = $('#ph-url').value.trim(); if (!/^https?:\/\//.test(u)) return; await STORE.update('annonces/' + id, { photoUrl: u }); await STORE.set('photos/' + id, null); toast('Photo enregistrée'); };
+  // mini-carte
+  if (s && x.loc) {
+    const mm = L.map('minimap', { zoomControl: true, scrollWheelZoom: false, attributionControl: false }).setView([x.loc.lat, x.loc.lon], x.loc.prec === 'commune' ? 13 : 15);
+    baseLayers()['Plan IGN'].addTo(mm); const g = L.layerGroup().addTo(mm); overlayZones(g); overlayPoints(g);
+    if (x.loc.r >= 300) L.circle([x.loc.lat, x.loc.lon], { radius: x.loc.r, color: '#3C5C8F', weight: 1.5, dashArray: '5 5', fillOpacity: .06 }).addTo(mm);
+    L.marker([x.loc.lat, x.loc.lon], { icon: pinIcon(a, shortId(a.id)) }).addTo(mm);
+    REF.jo.forEach(j => L.circleMarker([j.lat, j.lon], { radius: 6, color: '#fff', weight: 2, fillColor: JOC[j.av], fillOpacity: 1 }).bindTooltip(`Jo · ${esc(j.n)} : ${esc(j.av)}`).addTo(mm));
+  }
+  bindSelbar();
+}
+let BANP = null;
+function banReady() { if (!BANP) BANP = fetch('data/adresses.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(d => E.loadBan(d)).catch(e => { BANP = null; throw e; }); return BANP; }
+function shrinkImage(src, max = 900) {
+  return new Promise((ok, ko) => { const img = new Image(); img.crossOrigin = 'anonymous'; img.onload = () => { const k = Math.min(1, max / img.width); const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); try { ok(c.toDataURL('image/jpeg', .74)); } catch (e) { ko(e); } }; img.onerror = ko; img.src = src; });
+}
+
+/* ================================================================ classement */
+const CELL = v => v == null ? 'c-u' : v >= .75 ? 'c-g' : v >= .4 ? 'c-w' : 'c-b';
+function vClassement() {
+  const all = list(), res = all.filter(a => passes(a, Object.assign({}, F, { sort: 'score' })));
+  const sc = a => an(a).score; res.sort((p, q) => sc(q) - sc(p));
+  const ok = res.filter(a => !an(a).elimKo.length), ko = res.filter(a => an(a).elimKo.length);
+  const P0 = (an(res[0] || all[0] || { id: '_' }) || {}).parts || [];
+  const W = poids(), wv = p => W[p.k] != null ? +W[p.k] : p.w, tot = P0.reduce((t, p) => t + wv(p), 0) || 1;
+  const SN = { LS: 'La Salle', ST: 'St-Stan.', SV: 'St-Vinc.' };
+  const part = (a, k) => (an(a).parts || []).find(p => p.k === k) || {};
+  const td = (a, k, txt, title, unk) => { const p = part(a, k); return `<td class="cc ${unk ? 'c-u' : CELL(p.v)}" title="${esc(title || p.label || '')}">${txt}</td>`; };
+  const row = (a, i) => { const x = an(a), s = x.secteur; const v = s ? s.verdict : 'Non localisé';
+    const elimTxt = x.elimKo.length ? '✕ ' + x.elimKo.join(', ') : x.elimInconnu.length ? '? ' + x.elimInconnu.length + ' à vérifier' : '✓';
+    return `<tr data-href="#fiche/${encodeURIComponent(a.id)}">
+      <td class="rk">${i + 1}</td>
+      <td class="th">${photo(a.id) ? `<img src="${esc(photo(a.id))}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</td>
+      <td class="nm"><b>${esc(a.id)}</b><small>${esc(lieu(a))}</small></td>
+      <td class="sc"><span class="score ${scoreCls(x.score)}">${x.score}</span><i class="sbar"><em style="width:${x.score}%"></em></i></td>
+      <td class="cc ${x.elimKo.length ? 'c-b' : x.elimInconnu.length ? 'c-w' : 'c-g'}" title="${esc([...x.elimKo.map(t => 'Non : ' + t), ...x.elimInconnu.map(t => 'À vérifier : ' + t)].join(' · ') || 'Tous remplis')}">${esc(elimTxt)}</td>
+      ${td(a, 'secteur', `<span class="dot" style="background:${VCOL[v] || '#999'}"></span>${esc(v === 'Vigilance renforcée' ? 'Vigilance' : v === 'À voir sur place' ? 'À voir' : v)}`, s ? s.raisons.join(' · ') : '')}
+      ${td(a, 'julia', s && s.julia[0] && s.julia[0].min ? `~${s.julia[0].min} min<small>${SN[s.julia[0].k]}</small>` : '—')}
+      ${td(a, 'rt', s && s.rt ? `${s.rt[0]}–${s.rt[1]} min` : '—')}
+      ${td(a, 'prix', `${nf.format(Math.round(prixActuel(a) / 1000))} k€${liens(a).length > 1 ? `<small>${liens(a).length} liens</small>` : ''}`)}
+      ${td(a, 'chambres', `${a.chambres ?? '?'}${a.espacePlus ? '+1' : ''}`)}
+      <td class="cc ${a.wc >= 2 ? 'c-g' : a.wc == null ? 'c-u' : 'c-b'}">${a.wc ?? '?'}</td>
+      ${td(a, 'piscine', a.piscine === true ? 'oui' : a.piscine === 'hors-sol' ? 'hors-sol' : a.piscine === false ? 'non' : '?', '', a.piscine == null)}
+      ${td(a, 'clim', a.clim === 'réversible' ? 'rév.' : a.clim === 'oui' ? 'oui' : a.clim === 'non' ? 'non' : '?', '', a.clim == null)}
+      ${td(a, 'parking', [a.garage === true ? 'garage' : '', a.places ? a.places + ' pl.' : ''].filter(Boolean).join(' + ') || '?', '', a.garage == null && !a.places)}
+      ${td(a, 'terrain', a.terrain ? nf.format(a.terrain) + ' m²' : '?', '', !a.terrain)}
+      <td class="cc">${a.surface ? a.surface + ' m²' : '?'}</td>
+      <td class="av">${marksHtml(a.id) || ''}</td></tr>`; };
+  const head = `<thead><tr><th>#</th><th></th><th>Annonce</th><th>Score</th><th>Éliminatoires</th><th>Secteur</th><th>Julia</th><th>503e RT</th><th>Prix</th><th>Ch.</th><th>WC</th><th>Piscine</th><th>Clim</th><th>Stationnement</th><th>Terrain</th><th>Surface</th><th>Avis</th></tr></thead>`;
+  $('#app').innerHTML = `<div class="wrap">
+  <div class="page-h"><div><div class="eyebrow">Selon nos critères</div><h1>Classement</h1></div><div class="row"><button class="btn" id="cl-pdf">PDF du classement</button><button class="btn" id="cl-w" aria-expanded="false">Pondération</button></div></div>
+  <p class="muted" style="margin-top:0">Score sur 100 calculé à partir des critères du brief, de la sécurité du secteur et des trajets estimés par le modèle de la Boussole. Chaque case est colorée selon la note du critère : <span class="cc c-g lg">bon</span> <span class="cc c-w lg">moyen</span> <span class="cc c-b lg">faible</span> <span class="cc c-u lg">inconnu</span>. Les filtres de l'onglet Annonces s'appliquent (${res.length} annonce${res.length > 1 ? 's' : ''}).</p>
+  <div class="card pad weights" id="weights" hidden>
+    <div class="sec-h"><h2>Pondération de ${esc(ME.name)}</h2><button class="btn sm ghost" id="w-reset">Revenir aux poids d'origine</button></div>
+    <p class="small muted" style="margin-top:0">Chaque personne a ses propres poids, enregistrés dans la base. Le total est ramené à 100.</p>
+    <div class="wgrid">${P0.map(p => `<label class="wrow"><span>${esc(p.label)}</span><input type="range" min="0" max="40" step="1" value="${wv(p)}" data-w="${p.k}" aria-label="Poids : ${esc(p.label)}"><b>${Math.round(100 * wv(p) / tot)} %</b></label>`).join('')}</div>
+  </div>
+  ${!res.length ? '<div class="card empty">Aucune annonce.</div>' : `
+  <h2 class="h-sec">Respectent les critères éliminatoires <span class="muted">(${ok.length})</span></h2>
+  <div class="tablebox"><table class="tbl rank">${head}<tbody>${ok.map(row).join('')}</tbody></table></div>
+  ${ko.length ? `<h2 class="h-sec">Un critère éliminatoire en défaut <span class="muted">(${ko.length})</span></h2>
+  <div class="tablebox"><table class="tbl rank ko">${head}<tbody>${ko.map((a, i) => row(a, ok.length + i)).join('')}</tbody></table></div>` : ''}`}
+  <div class="card pad" style="margin-top:16px"><div class="sec-h"><h2>Comment le score est calculé</h2></div>
+    <div class="zl">${P0.map(p => `<div><span>${esc(p.label)}</span><span>${Math.round(100 * wv(p) / tot)} %</span></div>`).join('')}</div>
+    <p class="small muted">Éliminatoires : tous remplis = 100 % du poids, un critère inconnu = 60 %, un critère non rempli = 0 % (et l'annonce passe dans le second tableau). Secteur : favorable 100 %, à voir 60 %, vigilance renforcée 15 %. Julia : 100 % à 20 min, 0 % à 45 min. Mathieu : 100 % à 15 min, 0 % à 40 min. Prix : 100 % à 280 000 €, 0 % à 420 000 €. Terrain : 100 % à partir de 800 m².</p></div>
+  </div>`;
+  $$('tr[data-href]').forEach(r => r.onclick = () => location.hash = r.dataset.href);
+  $('#cl-w').onclick = () => { const w = $('#weights'); w.hidden = !w.hidden; $('#cl-w').setAttribute('aria-expanded', !w.hidden); };
+  let tm; $$('[data-w]').forEach(i => i.oninput = () => { i.nextElementSibling.textContent = i.value; clearTimeout(tm); tm = setTimeout(async () => { const Wn = Object.assign({}, poids()); $$('[data-w]').forEach(j => Wn[j.dataset.w] = +j.value); await STORE.update('users/' + ME.key, { poids: Wn }); for (const id in AN) delete AN[id]; vClassement(); $('#weights').hidden = false; }, 500); });
+  $('#w-reset').onclick = async () => { await STORE.set('users/' + ME.key + '/poids', null); for (const id in AN) delete AN[id]; vClassement(); };
+  $('#cl-pdf').onclick = () => printRank([...ok, ...ko]);
+}
+function printRank(arr) {
+  const today = new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+  const W = poids();
+  $('#print-root').innerHTML = `<div class="pr-page"><div class="pr-band"><b>MAISONS NÎMES</b><span>Classement · pondération de ${esc(ME.name)} · ${today}</span></div>
+  <table style="margin-top:8px"><thead><tr><th>#</th><th>Annonce</th><th>Score</th><th>Prix</th><th>Secteur</th><th>Julia</th><th>503e</th><th>Ch. · WC</th><th>Piscine · clim</th><th>Stationnement</th><th>Terrain</th><th>Éliminatoires</th></tr></thead><tbody>
+  ${arr.map((a, i) => { const x = an(a), s = x.secteur; return `<tr${x.elimKo.length ? ' style="color:#888"' : ''}><td>${i + 1}</td><td><b>${esc(a.id)}</b><br>${esc(lieu(a))}</td><td><b>${x.score}</b></td><td>${eur(prixActuel(a))}</td><td>${esc(s ? s.verdict : 'Non localisé')}</td><td>${s && s.julia[0] && s.julia[0].min ? '~' + s.julia[0].min + ' min' : '—'}</td><td>${s && s.rt ? s.rt.join('–') + ' min' : '—'}</td><td>${a.chambres ?? '?'}${a.espacePlus ? '+1' : ''} · ${a.wc ?? '?'}</td><td>${a.piscine === true ? 'oui' : a.piscine || '?'} · ${a.clim || '?'}</td><td>${[a.garage === true ? 'garage' : '', a.places ? a.places + ' pl.' : ''].filter(Boolean).join(' + ') || '?'}</td><td>${a.terrain ? nf.format(a.terrain) + ' m²' : '?'}</td><td>${x.elimKo.length ? '✕ ' + esc(x.elimKo.join(', ')) : x.elimInconnu.length ? '? ' + esc(x.elimInconnu.join(', ')) : '✓'}</td></tr>`; }).join('')}
+  </tbody></table><p class="pr-foot">Poids : ${(an(arr[0]).parts || []).map(p => esc(p.label) + ' ' + (W[p.k] != null ? W[p.k] : p.w)).join(' · ')}.</p></div>`;
+  openPreview(arr.length);
+}
+
+/* ================================================================ synthèse */
+function vSynthese() {
+  const all = list(), act = all.filter(a => markOf(a.id, 'mathieu') !== 'rej' || markOf(a.id, 'julia') !== 'rej');
+  const favM = all.filter(a => markOf(a.id, 'mathieu') === 'fav'), favJ = all.filter(a => markOf(a.id, 'julia') === 'fav');
+  const com = all.filter(a => markOf(a.id, 'mathieu') === 'fav' && markOf(a.id, 'julia') === 'fav');
+  const dis = all.filter(a => { const m = markOf(a.id, 'mathieu'), j = markOf(a.id, 'julia'); return (m === 'fav' && j === 'rej') || (m === 'rej' && j === 'fav'); });
+  const vis = all.filter(a => Object.keys(DB.visites[a.id] || {}).length);
+  const prec = all.filter(a => { const l = an(a).loc; return l && (l.prec === 'adresse' || l.prec === 'gps'); });
+  const nonloc = all.filter(a => !an(a).loc);
+  const bars = (rows, max) => `<div class="bars">${rows.map(([l, n, t]) => `<div class="bar"><span>${esc(l)}</span><i><em style="width:${max ? Math.round(100 * n / max) : 0}%"></em></i><span class="num">${t ?? n}</span></div>`).join('')}</div>`;
+  const byCom = {}; all.forEach(a => { const c = comName(a.commune); byCom[c] = byCom[c] || []; byCom[c].push(a); });
+  const comRows = Object.entries(byCom).sort((p, q) => q[1].length - p[1].length).map(([c, arr]) => [c, arr.length, `${arr.length} · ${eur(median(arr.map(prixActuel)))}`]);
+  const vc = {}; all.forEach(a => { const v = verdictOf(a); vc[v] = (vc[v] || 0) + 1; });
+  const pct = f => all.length ? Math.round(100 * all.filter(f).length / all.length) : 0;
+  const crit = [['Prix ≤ 400 000 €', a => prixActuel(a) <= 400000], ['4 chambres ou plus', a => a.chambres >= 4], ['2 WC ou plus', a => a.wc >= 2], ['Piscine', a => a.piscine === true], ['Garage', a => a.garage === true], ['2 places ou plus', a => a.places >= 2], ['Clim réversible', a => a.clim === 'réversible'], ['Cave / sous-sol', a => !!a.cave], ['Plain-pied', a => a.plainpied === true], ['Sans travaux', a => a.travaux === 'aucun'], ['Aucun critère éliminatoire en défaut', a => !an(a).elimKo.length]];
+  const top = sorted(all.slice()).slice(0, 0); const best = all.slice().sort((p, q) => an(q).score - an(p).score).slice(0, 10);
+  const selA = [...SEL].map(ann).filter(Boolean);
+  const mini = arr => arr.length ? arr.map(a => `<a class="lk" href="#fiche/${encodeURIComponent(a.id)}">${esc(a.id)} <em>${eur(prixActuel(a))}</em></a>`).join('') : '<span class="small muted">Aucune</span>';
+  $('#app').innerHTML = `<div class="wrap"><div class="page-h"><div><div class="eyebrow">Vue d'ensemble</div><h1>Synthèse</h1></div><div class="row"><button class="btn" id="pdf-all-s">PDF synthétique (tout)</button></div></div>
+  <div class="kpis">
+    <div class="kpi"><b>${all.length}</b><span>annonces dans le corpus</span></div>
+    <div class="kpi"><b>${favM.length} · ${favJ.length}</b><span>favoris Mathieu · Julia</span></div>
+    <div class="kpi"><b>${com.length}</b><span>favoris communs</span></div>
+    <div class="kpi"><b>${dis.length}</b><span>à discuter (désaccords)</span></div>
+    <div class="kpi"><b>${vis.length}</b><span>biens visités</span></div>
+    <div class="kpi"><b>${eur(median(all.map(prixActuel)))}</b><span>prix médian</span></div>
+    <div class="kpi"><b>${nf.format(Math.round(median(all.map(a => an(a).m2)) || 0))} €</b><span>prix médian au m²</span></div>
+    <div class="kpi"><b>${prec.length} / ${all.length}</b><span>adresses exactes connues</span></div>
+  </div>
+  ${selA.length ? `<div class="card pad" style="margin-top:16px"><div class="sec-h"><h2>Comparatif de la sélection (${selA.length})</h2><div class="row"><button class="btn sm" data-pdf="synth">PDF synthétique</button><button class="btn sm" data-pdf="detail">PDF détaillé</button></div></div>${compareHtml(selA)}</div>` : `<p class="small muted" style="margin-top:12px">Astuce : sélectionne des annonces dans la liste pour obtenir ici un comparatif côte à côte.</p>`}
+  <div class="two" style="margin-top:16px">
+    <div class="card pad"><div class="sec-h"><h2>Favoris communs</h2></div><div class="links">${mini(com)}</div><div class="sec-h" style="margin-top:14px"><h2>À discuter</h2></div><div class="links">${mini(dis)}</div>
+      <div class="sec-h" style="margin-top:14px"><h2>Favoris de ${ME.key === 'julia' ? 'Mathieu' : 'Julia'} que je n'ai pas triés</h2></div><div class="links">${mini(all.filter(a => markOf(a.id, other()) === 'fav' && !markOf(a.id, ME.key)))}</div></div>
+    <div class="card pad"><div class="sec-h"><h2>Par commune (nombre · prix médian)</h2></div>${bars(comRows, Math.max(...comRows.map(r => r[1]), 1))}
+      <div class="sec-h" style="margin-top:14px"><h2>Verdict du secteur</h2></div>${bars(Object.entries(vc).map(([v, n]) => [v, n]), all.length)}</div>
+    <div class="card pad"><div class="sec-h"><h2>Nos critères dans le corpus</h2></div>${bars(crit.map(([l, f]) => [l, pct(f), pct(f) + ' %']), 100)}</div>
+    <div class="card pad"><div class="sec-h"><h2>Meilleurs scores</h2></div><div class="zl">${best.map(a => `<div><a href="#fiche/${encodeURIComponent(a.id)}"><b>${esc(a.id)}</b> · ${esc(lieu(a))}</a><span><span class="score ${scoreCls(an(a).score)}" style="height:24px">${an(a).score}</span></span></div>`).join('')}</div>
+      <p class="small muted">Score sur 100 : critères éliminatoires (25), secteur (20), piscine (10), trajet de Julia (10), prix (10), chambres (8), clim (6), stationnement (6), terrain (5).</p></div>
+  </div>
+  <div class="card pad" style="margin-top:16px"><div class="sec-h"><h2>Points à compléter</h2></div><div class="zl">
+    <div><span>Non localisées (quartier ou adresse à saisir)</span><span class="links">${mini(nonloc)}</span></div>
+    <div><span>Sans photo</span><span class="links">${mini(all.filter(a => !photo(a.id)))}</span></div>
+    <div><span>Nombre de WC inconnu</span><span class="links">${mini(all.filter(a => a.wc == null))}</span></div>
+    <div><span>Clim : type inconnu</span><span class="links">${mini(all.filter(a => a.clim === 'oui'))}</span></div>
+    <div><span>Critère éliminatoire en défaut</span><span class="links">${mini(all.filter(a => an(a).elimKo.length))}</span></div></div></div>
+  </div>${selbarHtml()}`;
+  $('#pdf-all-s').onclick = () => printSel(sorted(all.filter(a => passes(a, F))).map(a => a.id), 'synth');
+  bindSelbar();
+}
+function compareHtml(arr) {
+  const rows = [['Lieu', a => esc(lieu(a))], ['Prix', a => eur(prixActuel(a))], ['€/m²', a => an(a).m2 ? nf.format(an(a).m2) : '—'], ['Surface', a => m2(a.surface)], ['Terrain', a => m2(a.terrain)], ['Chambres', a => a.chambres ?? '—'], ['SdB + SdE', a => (a.sdb ?? '?') + ' + ' + (a.sde ?? '?')], ['WC', a => a.wc ?? '—'], ['Piscine', a => a.piscine === true ? 'oui' : a.piscine || '—'], ['Garage / places', a => (a.garage === true ? 'garage' : a.garage || '—') + (a.places ? ' · ' + a.places + ' pl.' : '')], ['Clim', a => a.clim || '—'], ['DPE', a => a.dpe || '—'], ['Secteur', a => verdictPill(a)], ['QPV le plus proche', a => { const s = an(a).secteur; return s && s.qpv ? s.qpv.d + ' m' : '—'; }], ['Julia (min)', a => { const s = an(a).secteur; return s && s.julia[0] && s.julia[0].min ? '~' + s.julia[0].min : '—'; }], ['503e RT (min)', a => { const s = an(a).secteur; return s && s.rt ? s.rt.join('–') : '—'; }], ['Score', a => `<span class="score ${scoreCls(an(a).score)}">${an(a).score}</span>`], ['Avis', a => marksHtml(a.id) || '—']];
+  return `<div class="tablebox"><table class="tbl"><thead><tr><th></th>${arr.map(a => `<th><a href="#fiche/${encodeURIComponent(a.id)}">${esc(a.id)}</a></th>`).join('')}</tr></thead><tbody>${rows.map(([l, f]) => `<tr><td><b>${l}</b></td>${arr.map(a => `<td>${f(a)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
+/* ================================================================ ajout */
+let ADD = null;
+function vAjout() {
+  ADD = { url: '', text: '', parsed: null, photo: null, dup: null, src: '' };
+  $('#app').innerHTML = `<div class="wrap"><div class="page-h"><div><div class="eyebrow">Enrichir le corpus</div><h1>Ajouter une annonce</h1></div></div>
+  <div class="steps">
+    <div class="card step"><h2><span class="n">1</span>Le lien de l'annonce</h2>
+      <input class="inp" id="a-url" type="url" placeholder="https://www.leboncoin.fr/ad/ventes_immobilieres/…" autocomplete="off">
+      <div id="a-urlmsg" class="small muted">Leboncoin, SeLoger, Bien'ici ou tout autre site.</div></div>
+    <div class="card step"><h2><span class="n">2</span>Le contenu de l'annonce</h2>
+      <div class="help">Les sites d'annonces bloquent la lecture automatique : l'app lit donc <b>une capture PDF de la page</b>, directement sur ton appareil (rien n'est envoyé ailleurs).
+        <ul><li><b>Ordinateur</b> : ouvre l'annonce, déplie « Voir plus » (description, critères), puis <i>Imprimer → Enregistrer au format PDF</i>.</li>
+        <li><b>iPhone</b> : <i>Partager → Imprimer</i>, écarte deux doigts sur l'aperçu, puis <i>Partager → Enregistrer dans Fichiers</i>.</li>
+        <li><b>Android</b> : menu ⋮ → <i>Partager → Imprimer → Enregistrer en PDF</i>.</li>
+        <li>Sinon : sélectionne tout le texte de la page, copie-le et colle-le ci-dessous.</li></ul></div>
+      <label class="drop" id="drop" tabindex="0"><input type="file" id="a-pdf" accept="application/pdf,.pdf" hidden><b>Déposer le PDF ici</b><br><span class="small muted">ou cliquer pour le choisir</span></label>
+      <details><summary class="small" style="cursor:pointer;font-weight:700">Coller le texte de l'annonce à la place</summary><textarea class="inp" id="a-text" rows="8" placeholder="Colle ici tout le texte de la page de l'annonce" style="margin-top:8px"></textarea><button class="btn sm" id="a-textgo" style="margin-top:6px">Analyser le texte</button></details>
+      <div id="a-read" class="small"></div></div>
+    <div class="card step" id="step3" hidden><h2><span class="n">3</span>Vérifier et enregistrer</h2><div id="a-review"></div></div>
+  </div></div>`;
+  const urlIn = $('#a-url');
+  urlIn.oninput = () => {
+    const u = E.cleanUrl(urlIn.value); ADD.url = u; const m = $('#a-urlmsg');
+    if (!/^https?:\/\//.test(u)) { m.textContent = "Leboncoin, SeLoger, Bien'ici ou tout autre site."; return; }
+    const found = list().find(a => liens(a).some(l => l.url === u));
+    m.innerHTML = found ? `<span style="color:var(--bad)">Ce lien est déjà dans le corpus :</span> <a href="#fiche/${encodeURIComponent(found.id)}">${esc(found.id)}</a>` : `Plateforme : <b>${esc(E.platform(u))}</b>`;
+    if (ADD.parsed) review();
+  };
+  const drop = $('#drop'), fi = $('#a-pdf');
+  drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fi.click(); } };
+  ['dragenter', 'dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('on'); }));
+  ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('on'); }));
+  drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) readPdf(f); });
+  fi.onchange = () => { if (fi.files[0]) readPdf(fi.files[0]); };
+  $('#a-textgo').onclick = () => { const t = $('#a-text').value; if (t.trim().length < 50) { toast('Texte trop court'); return; } ADD.text = t; ADD.src = 'texte'; afterRead(); };
+}
+async function pdfLib() {
+  if (!window.pdfjsLib) { await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'); window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'; }
+  return window.pdfjsLib;
+}
+async function pdfToText(buf, withImage) {
+  const lib = await pdfLib(); const doc = await lib.getDocument({ data: buf }).promise; let text = '', best = null;
+  for (let p = 1; p <= Math.min(doc.numPages, 12); p++) {
+    const page = await doc.getPage(p); const tc = await page.getTextContent(); let lastY = null, line = '';
+    for (const it of tc.items) { const y = Math.round(it.transform[5]); if (lastY !== null && Math.abs(y - lastY) > 2) { text += line + '\n'; line = ''; } line += (line && !line.endsWith(' ') && !it.str.startsWith(' ') ? ' ' : '') + it.str; lastY = y; }
+    text += line + '\n';
+    if (withImage && p <= 3) { try { const im = await largestImage(lib, page); if (im && (!best || im.area > best.area)) best = im; } catch (e) { console.warn('image', e); } }
+  }
+  return { text, image: best && best.url };
+}
+async function largestImage(lib, page) {
+  const ops = await page.getOperatorList(); let best = null;
+  for (let i = 0; i < ops.fnArray.length; i++) {
+    if (ops.fnArray[i] !== lib.OPS.paintImageXObject) continue;
+    const name = ops.argsArray[i][0];
+    const img = await new Promise(r => { const t = setTimeout(() => r(null), 1500); try { (name.startsWith('g_') ? page.commonObjs : page.objs).get(name, o => { clearTimeout(t); r(o); }); } catch (e) { clearTimeout(t); r(null); } });
+    if (!img || !img.width || img.width < 220 || img.height < 150) continue;
+    const ratio = img.width / img.height; if (ratio > 3.2 || ratio < .45) continue;
+    const area = img.width * img.height; if (best && best.area >= area) continue;
+    best = { area, img };
+  }
+  if (!best) return null;
+  const { img } = best, c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const ctx = c.getContext('2d');
+  if (img.bitmap) ctx.drawImage(img.bitmap, 0, 0);
+  else if (img.data) { const id = ctx.createImageData(img.width, img.height); const d = img.data, n = img.width * img.height; if (d.length === n * 4) id.data.set(d); else if (d.length === n * 3) { for (let j = 0, k = 0; j < n; j++) { id.data[k++] = d[j * 3]; id.data[k++] = d[j * 3 + 1]; id.data[k++] = d[j * 3 + 2]; id.data[k++] = 255; } } else return null; ctx.putImageData(id, 0, 0); }
+  else return null;
+  const k = Math.min(1, 900 / c.width), o = document.createElement('canvas'); o.width = Math.round(c.width * k); o.height = Math.round(c.height * k); o.getContext('2d').drawImage(c, 0, 0, o.width, o.height);
+  return { area: best.area, url: o.toDataURL('image/jpeg', .74) };
+}
+async function readPdf(file) {
+  const st = $('#a-read'); st.innerHTML = 'Lecture du PDF…';
+  try { const buf = await file.arrayBuffer(); const r = await pdfToText(buf, true); if (r.text.replace(/\s/g, '').length < 80) { st.innerHTML = '<div class="errbox">Ce PDF ne contient pas de texte lisible (image scannée ?). Utilise l\'impression « Enregistrer au format PDF » du navigateur, ou colle le texte.</div>'; return; } ADD.text = r.text; ADD.photo = r.image || null; ADD.src = 'pdf'; afterRead(); }
+  catch (e) { console.warn(e); st.innerHTML = '<div class="errbox">Impossible de lire ce PDF. Essaie de le réenregistrer, ou colle le texte de l\'annonce.</div>'; }
+}
+function afterRead() {
+  if (!ADD.url) { const m = ADD.text.match(/https?:\/\/(?:www\.)?(?:leboncoin\.fr|seloger\.com|bienici\.com)[^\s"<>]+/); if (m) { ADD.url = E.cleanUrl(m[0]); $('#a-url').value = ADD.url; } }
+  ADD.parsed = E.parse(ADD.text, ADD.url, REF);
+  $('#a-read').innerHTML = `<span style="color:var(--good)">✓ Texte lu (${nf.format(ADD.text.length)} caractères)${ADD.photo ? ', photo trouvée' : ''}.</span>`;
+  review();
+}
+function review() {
+  const p = ADD.parsed; if (!p) return;
+  const tmp = Object.assign({ id: 'TMP' }, p); const dup = list().filter(a => E.similar(tmp, a));
+  ADD.dup = dup[0] || null;
+  const fv = (k) => p[k] == null ? '' : p[k];
+  $('#step3').hidden = false;
+  $('#a-review').innerHTML = `
+    ${p.alertes.length ? `<div class="warnbox">${p.alertes.map(esc).join('<br>')}</div>` : ''}
+    ${dup.length ? `<div class="warnbox"><b>Doublon probable</b> : ${dup.map(a => `<a href="#fiche/${encodeURIComponent(a.id)}">${esc(a.id)}</a> (${eur(prixActuel(a))}, ${a.surface || '?'} m², ${esc(lieu(a))})`).join(', ')}.<br>Tu peux rattacher ce lien à l'annonce existante (les prix des deux plateformes seront comparés), ou créer quand même une nouvelle annonce.</div>` : ''}
+    <div class="row" style="align-items:flex-start">${ADD.photo ? `<img src="${ADD.photo}" alt="Photo trouvée dans le PDF" style="width:180px;border-radius:10px">` : '<div class="small muted">Aucune photo trouvée : tu pourras en ajouter une depuis la fiche.</div>'}
+      <div class="grid" style="flex:1 1 280px"><div class="fld"><label for="r-titre">Titre</label><input class="inp" id="r-titre" value="${esc(p.titre || '')}"></div>
+      <div class="row"><div class="fld" style="flex:1"><label for="r-commune">Commune</label><select class="inp" id="r-commune"><option value="">?</option>${REF.communes.map(c => `<option value="${c.c}" ${p.commune === c.c ? 'selected' : ''}>${esc(c.n)}</option>`).join('')}</select></div>
+      <div class="fld" style="flex:1"><label for="r-quartier">Quartier (Nîmes)</label><select class="inp" id="r-quartier"><option value="">—</option>${REF.quartiers.map(q => `<option value="${q.c}" ${p.quartier === q.c ? 'selected' : ''}>${esc(q.n)}</option>`).join('')}</select></div></div>
+      ${p.quartierTexte ? `<span class="small muted">Lu dans l'annonce : « ${esc(p.quartierTexte)} »</span>` : ''}</div></div>
+    <div class="editgrid">${FIELDS.map(([k, l, t]) => `<div class="fld"><label for="r-${k}">${l}${p.champs[k] === 'déduit' ? ' ~' : ''}</label>${t === 'n' ? `<input class="inp" id="r-${k}" type="number" value="${esc(fv(k))}">` : `<select class="inp" id="r-${k}">${t.map(o => Array.isArray(o) ? o : [o, o || '?']).map(([v, lab]) => `<option value="${esc(v)}" ${toSel(p[k]) === v ? 'selected' : ''}>${esc(lab)}</option>`).join('')}</select>`}</div>`).join('')}
+      ${[['agence', 'Agence'], ['agent', 'Agent'], ['tel', 'Téléphone'], ['ref', 'Référence']].map(([k, l]) => `<div class="fld"><label for="r-${k}">${l}</label><input class="inp" id="r-${k}" value="${esc(p[k] || '')}"></div>`).join('')}</div>
+    <p class="small muted">Vérifie les valeurs lues (~ = déduit du texte). Les points d'interrogation pourront être complétés plus tard depuis la fiche.</p>
+    <div class="row">${ADD.dup ? `<button class="btn primary" id="r-merge">Rattacher à ${esc(ADD.dup.id)}</button><button class="btn" id="r-save">Créer une nouvelle annonce</button>` : `<button class="btn primary" id="r-save">Enregistrer l'annonce</button>`}</div>`;
+  $('#r-save').onclick = () => saveNew();
+  if ($('#r-merge')) $('#r-merge').onclick = () => mergeInto(ADD.dup.id);
+}
+function readReview() {
+  const p = Object.assign({}, ADD.parsed);
+  FIELDS.forEach(([k, , t]) => { const el = $('#r-' + k); if (!el) return; const v = t === 'n' ? (el.value === '' ? null : +el.value) : fromSel(el.value); if (JSON.stringify(v ?? null) !== JSON.stringify(p[k] ?? null)) { p[k] = v; p.champs[k] = 'saisi'; } });
+  ['titre', 'commune', 'quartier', 'agence', 'agent', 'tel', 'ref'].forEach(k => { const el = $('#r-' + k); if (el) p[k] = el.value.trim() || null; });
+  return p;
+}
+async function saveNew() {
+  if (!/^https?:\/\//.test(ADD.url)) { toast('Indique le lien de l\'annonce (étape 1).'); $('#a-url').focus(); return; }
+  const p = readReview(); if (!p.commune) { toast('Indique la commune.'); return; }
+  const id = E.makeId(p, Object.keys(DB.annonces), REF), now = Date.now(), site = E.platform(ADD.url);
+  const rec = Object.assign({}, p, { by: ME.name, byKey: ME.key, created: now, source: ADD.src, liens: { l1: { site, url: ADD.url, prix: p.prix || null, vu: now, by: ME.name } }, prixHist: p.prix ? { p1: { t: now, prix: p.prix, site } } : null });
+  delete rec.alertes; delete rec.plateforme;
+  await STORE.set('annonces/' + id, rec); if (ADD.photo) await STORE.set('photos/' + id, ADD.photo);
+  logj('a ajouté l\'annonce', id); toast(`Annonce ${id} ajoutée`); ADD = null; location.hash = '#fiche/' + encodeURIComponent(id);
+}
+async function mergeInto(id) {
+  const a = ann(id), p = readReview(), site = E.platform(ADD.url), now = Date.now();
+  const L2 = Object.assign({}, a.liens || {}); L2['l' + now] = { site, url: ADD.url, prix: p.prix || null, vu: now, by: ME.name };
+  const ph = Object.assign({}, a.prixHist || {}); if (p.prix) ph['p' + now] = { t: now, prix: p.prix, site };
+  const up = { liens: L2, prixHist: ph };
+  ['agence', 'agent', 'tel', 'ref', 'wc', 'sdb', 'sde', 'clim', 'annee', 'dpe', 'places', 'cave', 'taxe'].forEach(k => { if (a[k] == null && p[k] != null) up[k] = p[k]; });  // complète sans écraser
+  await STORE.update('annonces/' + id, up); if (ADD.photo && !photo(id)) await STORE.set('photos/' + id, ADD.photo);
+  logj('a rattaché un lien ' + site, id); toast(`Lien rattaché à ${id}`); ADD = null; location.hash = '#fiche/' + encodeURIComponent(id);
+}
+
+/* ================================================================ réglages */
+function vReglages() {
+  $('#app').innerHTML = `<div class="wrap" style="max-width:860px"><div class="page-h"><div><div class="eyebrow">Profil et données</div><h1>Réglages</h1></div></div>
+  <div class="grid">
+    <div class="card pad grid"><div class="sec-h"><h2>Profil</h2></div><div class="row">${avatar(ME.key, ME.name)}<b>${esc(ME.name)}</b><button class="btn sm" id="chg">Changer de personne</button></div>
+      <div class="row"><span class="small">Thème :</span><div class="seg" role="group">${[['', 'Auto'], ['light', 'Clair'], ['dark', 'Sombre']].map(([v, l]) => `<button data-th="${v}" aria-pressed="${(LS.get('mn-theme', '') === v)}">${l}</button>`).join('')}</div></div></div>
+    <div class="card pad grid"><div class="sec-h"><h2>Base partagée</h2></div>
+      <p class="small" style="margin:0">${STORE.demo ? '<b>Mode démonstration</b> : les données restent dans ce navigateur.' : 'Connecté à la base familiale (Firebase).'} ${Object.keys(DB.annonces).length} annonces.</p>
+      <div class="row"><button class="btn" id="exp">Exporter une sauvegarde (JSON)</button><label class="btn">Importer un fichier JSON<input type="file" id="imp" accept=".json,application/json" hidden></label></div>
+      <p class="small muted" style="margin:0">L'import ajoute les annonces absentes et complète les existantes ; il n'efface rien. C'est aussi ainsi que se charge le corpus de départ.</p>
+      <div class="row"><button class="btn ghost" id="logout">Oublier le code sur cet appareil</button></div></div>
+    <div class="card pad"><div class="sec-h"><h2>Méthode</h2></div>
+      <details class="small"><summary style="cursor:pointer;font-weight:700">Comment le secteur est évalué</summary><ul class="av">
+        <li><b>Ta cartographie sécuritaire</b> : 23 zones notées. Les 6 quartiers prioritaires suivent leurs contours officiels ; Castanet, Camplanier et Courbessac sont replacés sur leur lieu-dit IGN.</li>
+        <li><b>Règle de la synthèse de Jo</b> : à moins de 550 m d'un quartier prioritaire, le secteur passe en « vigilance renforcée ». De même pour une zone notée 5 ou plus à moins de 800 m (règle de la Boussole), ou un secteur que Jo juge en « méfiance » ou pire à moins de 600 m.</li>
+        <li><b>Favorable</b> : secteur cité positivement par Jo (bien ou très bien) à moins de 900 m, sans zone notée 3 ou plus à moins de 800 m.</li>
+        <li><b>Communes</b> : délinquance enregistrée 2025 (document « Secteurs logement ») comparée à la moyenne française (48,4 faits pour 1 000 habitants).</li>
+        <li><b>Trajets</b> : modèle d'estimation de la Boussole (relevés Google Maps d'un mardi scolaire, interpolés). Erreur moyenne 1,5 à 2,5 min en voiture.</li>
+        <li>Sans adresse exacte, l'analyse se fait au centre du quartier (±800 m) ou de la commune.</li></ul></details>
+      <details class="small"><summary style="cursor:pointer;font-weight:700">Score sur 100</summary><p>Critères éliminatoires (25), secteur (20), piscine (10), trajet de Julia (10), prix (10), chambres (8), clim (6), stationnement (6), terrain (5). C'est une aide au tri, pas un verdict.</p></details></div>
+  </div></div>`;
+  $('#chg').onclick = () => { LS.del('mn-me'); ME = null; vLogin('who'); };
+  $$('[data-th]').forEach(b => b.onclick = () => { LS.set('mn-theme', b.dataset.th); applyTheme(); vReglages(); });
+  $('#logout').onclick = () => { if (!confirm('Oublier le code familial sur cet appareil ?')) return; LS.del('mn-hash'); LS.del('mn-me'); location.reload(); };
+  $('#exp').onclick = () => { const data = { app: 'maisons-nimes', exporte: new Date().toISOString(), par: ME.name, annonces: DB.annonces, photos: DB.photos, marks: DB.marks, notes: DB.notes, visites: DB.visites }; const b = new Blob([JSON.stringify(data)], { type: 'application/json' }); const u = URL.createObjectURL(b); const l = document.createElement('a'); l.href = u; l.download = 'maisons-nimes-' + new Date().toISOString().slice(0, 10) + '.json'; document.body.appendChild(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(u), 2000); };
+  $('#imp').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return; let d; try { d = JSON.parse(await f.text()); } catch (er) { toast('Fichier illisible'); return; }
+    const A = d.annonces || {}; let n = 0, m = 0;
+    for (const [id, a] of Object.entries(A)) { if (!DB.annonces[id]) { await STORE.set('annonces/' + id, a); n++; } else { const up = {}; for (const k in a) if (DB.annonces[id][k] == null && a[k] != null) up[k] = a[k]; if (Object.keys(up).length) { await STORE.update('annonces/' + id, up); m++; } } }
+    for (const [id, p] of Object.entries(d.photos || {})) if (!DB.photos[id]) await STORE.set('photos/' + id, p);
+    for (const k of ['marks', 'notes', 'visites']) for (const [id, v] of Object.entries(d[k] || {})) for (const [s, x] of Object.entries(v || {})) if (!((DB[k][id] || {})[s])) await STORE.set(`${k}/${id}/${s}`, x);
+    logj(`a importé ${n} annonces`); toast(`${n} annonces ajoutées, ${m} complétées`);
+  };
+}
+function applyTheme() { const t = LS.get('mn-theme', ''); if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; }
+
+/* ================================================================ PDF (impression) */
+function printSel(ids, mode) {
+  const arr = ids.map(ann).filter(Boolean); if (!arr.length) { toast('Aucune annonce sélectionnée'); return; }
+  const today = new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+  const band = t => `<div class="pr-band"><b>MAISONS NÎMES</b><span>${esc(t)} · ${today}</span></div>`;
+  const vp = a => { const v = verdictOf(a); return `<span class="pill ${VCLS[v] || 'p-neu'}">${esc(v)}</span>`; };
+  const eqp = a => [a.piscine === true ? 'piscine' : a.piscine === 'hors-sol' ? 'piscine hors-sol' : '', a.garage === true ? 'garage' : a.garage ? 'garage ou place' : '', a.places ? a.places + ' pl.' : '', a.clim ? 'clim ' + (a.clim === 'réversible' ? 'rév.' : a.clim) : '', a.cave ? 'cave' : '', a.plainpied === true ? 'plain-pied' : ''].filter(Boolean).join(', ') || '—';
+  const avisTxt = a => usersList().filter(u => markOf(a.id, u.k)).map(u => `${u.n} : ${markOf(a.id, u.k) === 'fav' ? '★' : '✕'}`).join(' · ') || '—';
+  const linkTxt = a => liens(a).map(l => `<a href="${esc(l.url)}">${esc(l.site)}</a> ${l.prix ? eur(l.prix) : ''}${l.best ? ' (moins cher)' : ''}`).join(' · ');
+  let html = '';
+  if (mode === 'synth') {
+    html = `<div class="pr-page">${band('Synthèse de ' + arr.length + ' annonce' + (arr.length > 1 ? 's' : ''))}
+      <table style="margin-top:8px"><thead><tr><th></th><th>Annonce</th><th>Prix</th><th>Surface · ch. · terrain</th><th>WC · SdB/SdE</th><th>Équipements</th><th>Secteur</th><th>Trajets</th><th>Score</th><th>Avis</th></tr></thead><tbody>
+      ${arr.map(a => { const x = an(a), s = x.secteur; return `<tr><td>${photo(a.id) ? `<img class="pr-thumb" src="${esc(photo(a.id))}" referrerpolicy="no-referrer">` : ''}</td><td><b>${esc(a.id)}</b><br>${esc(lieu(a))}<br><span style="font-size:7.5pt">${linkTxt(a)}</span></td><td><b>${eur(prixActuel(a))}</b>${x.m2 ? '<br>' + nf.format(x.m2) + ' €/m²' : ''}</td><td>${a.surface || '?'} m² · ${a.chambres ?? '?'} ch.<br>terrain ${a.terrain ? nf.format(a.terrain) + ' m²' : '?'}</td><td>${a.wc ?? '?'} WC<br>${a.sdb ?? '?'} SdB · ${a.sde ?? '?'} SdE</td><td>${esc(eqp(a))}${a.dpe ? '<br>DPE ' + a.dpe : ''}</td><td>${vp(a)}${s && s.qpv && s.nimes ? '<br>QPV ' + s.qpv.d + ' m' : ''}</td><td>${s && s.julia[0] && s.julia[0].min ? 'Julia ~' + s.julia[0].min + ' min' : ''}${s && s.rt ? '<br>503e ' + s.rt.join('–') + ' min' : ''}</td><td><b>${x.score}</b></td><td>${esc(avisTxt(a))}</td></tr>`; }).join('')}</tbody></table>
+      <p class="pr-foot">Secteur : favorable / à voir sur place / vigilance renforcée (quartier prioritaire à moins de 550 m, zone notée 5+ à moins de 800 m ou avis négatif de Jo). Trajets estimés par le modèle de la Boussole. Score de correspondance sur 100.</p></div>`;
+  } else {
+    html = arr.map(a => { const x = an(a), s = x.secteur, notes = Object.values(DB.notes[a.id] || {}).sort((p, q) => p.t - q.t), vis = Object.values(DB.visites[a.id] || {});
+      const SN = { LS: 'La Salle', ST: 'St-Stanislas', SV: 'St-Vincent' };
+      return `<div class="pr-page">${band('Fiche ' + a.id)}
+      <h2>${esc(a.id)} · ${esc(lieu(a))}</h2><p style="margin:0 0 6px">${esc(a.titre || '')}</p>
+      <div class="pr-two"><div>${photo(a.id) ? `<img class="pr-photo" src="${esc(photo(a.id))}" referrerpolicy="no-referrer">` : ''}
+        <h3>Prix et liens</h3><p style="margin:0"><b style="font-size:14pt">${eur(prixActuel(a))}</b>${x.m2 ? ' · ' + nf.format(x.m2) + ' €/m²' : ''} · score ${x.score}/100</p><p style="margin:2px 0">${linkTxt(a)}</p>
+        <h3>Contact</h3><p style="margin:0">${esc([a.agence, a.agent, a.tel, a.email].filter(Boolean).join(' · ') || '—')}${a.ref ? ' · réf. ' + esc(a.ref) : ''}</p>
+        ${a.adresseGeo ? `<h3>Adresse</h3><p style="margin:0">${esc(a.adresseGeo.label)}</p>` : ''}</div>
+      <div><h3>Caractéristiques</h3><table><tbody>${[['Surface', m2(a.surface)], ['Terrain', m2(a.terrain)], ['Pièces · chambres', (a.pieces ?? '?') + ' · ' + (a.chambres ?? '?')], ['SdB · SdE · WC', (a.sdb ?? '?') + ' · ' + (a.sde ?? '?') + ' · ' + (a.wc ?? '?')], ['Équipements', eqp(a)], ['Année · DPE', (a.annee || '?') + ' · ' + (a.dpe || '?')], ['Mitoyenneté', a.mitoyen === false ? 'non mitoyenne' : a.mitoyen === true ? 'mitoyenne' : a.mitoyen || '?'], ['Travaux', a.travaux || '?']].map(([l, v]) => `<tr><td>${l}</td><td><b>${esc(v)}</b></td></tr>`).join('')}</tbody></table>
+        <h3>Critères</h3><p style="margin:0">${x.crit.map(c => `${c.ok === true ? '✓' : c.ok === false ? '✕' : '?'} ${esc(c.label)}`).join(' · ')}</p></div></div>
+      <div class="pr-two"><div><h3>Secteur et sécurité</h3>${s ? `<p style="margin:0">${vp(a)} ${esc(s.raisons.join(' ; '))}</p><p style="margin:2px 0;font-size:8pt">Analyse ${PREC[s.prec]}.</p>
+        ${s.nimes ? `<table><tbody>${s.zones.slice(0, 5).map(z => `<tr><td>${esc(z.n)}${z.qpv ? ' (QPV)' : ''}</td><td>${esc(z.lv)} ${String(z.ix).replace('.', ',')}</td><td>${z.d} m</td></tr>`).join('')}${s.jo.slice(0, 2).map(j => `<tr><td>Jo · ${esc(j.n)}</td><td>${esc(j.av)}</td><td>${j.d} m</td></tr>`).join('')}</tbody></table>` : ''}` : '<p>Non localisé.</p>'}</div>
+      <div><h3>Trajets estimés</h3>${s ? `<table><tbody><tr><td>Gare de Nîmes</td><td>${s.gare.km} km${s.nimes ? ' · ~' + s.gare.walk + ' min à pied' : ''}</td></tr>${s.julia.filter(j => j.min).map(j => `<tr><td>Julia via ${SN[j.k]}</td><td>~${j.min} min (pire ${j.pire})</td></tr>`).join('')}${s.rt ? `<tr><td>Mathieu · 503e RT</td><td>${s.rt.join('–')} min</td></tr>` : ''}</tbody></table>` : '—'}</div></div>
+      <div class="pr-two"><div><h3>Avis</h3><ul>${x.atouts.map(t => `<li>✓ ${esc(t)}</li>`).join('')}${x.vigilance.map(t => `<li>⚠ ${esc(t)}</li>`).join('')}${x.aSavoir.map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>
+      <div><h3>Notre suivi</h3><p style="margin:0">${esc(avisTxt(a))}</p>${vis.map(v => `<p style="margin:2px 0">Visite du ${dfmt(v.date)} (${esc(v.by)})${v.txt ? ' : ' + esc(v.txt) : ''}</p>`).join('')}${notes.map(n => `<p style="margin:2px 0"><b>${esc(n.by)}</b> : ${esc(n.txt)}</p>`).join('')}</div></div>
+      <p class="pr-foot">Ajouté par ${esc(a.by || '?')} le ${dfmt(a.created)}. Données lues dans l'annonce, à vérifier en visite.</p></div>`; }).join('');
+  }
+  $('#print-root').innerHTML = html;
+  openPreview(arr.length);
+}
+function openPreview(n) {
+  const ov = document.createElement('div'); ov.className = 'preview'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'Aperçu du PDF');
+  ov.appendChild($('#print-root')); document.body.appendChild(ov); document.body.classList.add('printing');
+  const bar = document.createElement('div'); bar.className = 'printbar'; bar.innerHTML = `<b>Aperçu (${n} annonce${n > 1 ? 's' : ''})</b><button class="btn primary" id="do-print">Enregistrer en PDF / imprimer</button><button class="btn" id="close-print">Fermer</button><span class="small" style="opacity:.8">Dans la fenêtre d'impression, choisis « Enregistrer au format PDF ».</span>`;
+  document.body.appendChild(bar);
+  const close = () => { document.body.appendChild($('#print-root')); $('#print-root').innerHTML = ''; ov.remove(); bar.remove(); document.body.classList.remove('printing'); };
+  $('#do-print').onclick = () => window.print();
+  $('#close-print').onclick = close;
+}
+
+/* ================================================================ démarrage */
+async function loadRef() {
+  let r = await STORE.get('ref');
+  if (typeof r === 'string') { try { REF = JSON.parse(r); } catch (e) { REF = null; } }
+  if (!REF && STORE.demo) { try { REF = await fetch('data/ref.json').then(x => x.ok ? x.json() : null); } catch (e) { } }
+  return !!REF;
+}
+async function afterStore() {
+  if (!(await loadRef())) return vInstall();
+  if (ME) subscribe(); else vLogin('who');
+}
+function vInstall() {
+  $('#top').hidden = true; $('#arches').hidden = true;
+  $('#app').innerHTML = `<div class="login"><div class="card">
+    <div><div class="eyebrow">Maisons Nîmes · installation</div><h1>Données de départ</h1><p class="muted" style="margin:6px 0 0">La base familiale est vide. Charge le fichier d'installation fourni par Claude (<b>maisons-nimes-installation.json</b>) : il contient la cartographie sécuritaire, les avis de Jo, les points de la Boussole et la première sélection d'annonces. Ces données restent privées, dans la base protégée par le code.</p></div>
+    <label class="drop" tabindex="0"><input type="file" id="inst" accept=".json,application/json" hidden><b>Choisir le fichier</b></label>
+    <div id="inst-msg" class="small"></div></div></div>`;
+  $('#inst').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return; const msg = $('#inst-msg'); msg.textContent = 'Import…';
+    try {
+      const d = JSON.parse(await f.text()); if (!d.ref || !d.ref.zones) throw new Error('fichier sans données de référence');
+      await STORE.set('ref', JSON.stringify(d.ref));
+      for (const [id, a] of Object.entries(d.annonces || {})) await STORE.set('annonces/' + id, a);
+      for (const [id, p] of Object.entries(d.photos || {})) await STORE.set('photos/' + id, p);
+      msg.textContent = 'Installation terminée.'; afterStore();
+    } catch (err) { console.warn(err); msg.innerHTML = '<span style="color:var(--bad)">Fichier refusé : ' + esc(err.message) + '</span>'; }
+  };
+}
+async function start() {
+  applyTheme();
+  if (HASH) {
+    try { STORE = HASH === 'demo' ? localStore() : await fireStore(HASH); }
+    catch (e) { console.warn(e); LS.del('mn-hash'); HASH = null; return vLogin('code'); }
+    afterStore();
+  } else vLogin('code');
+}
+document.addEventListener('click', e => { const a = e.target.closest('a[href^="#fiche/"]'); if (a && a.closest('.leaflet-popup')) MAP.map && MAP.map.closePopup(); });
+start();
+})();
