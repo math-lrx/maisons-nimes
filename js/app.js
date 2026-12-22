@@ -20,7 +20,7 @@ const avatar = (k, n) => `<span class="avatar ${avCls(k)}" aria-hidden="true">${
 
 /* ================================================================ état */
 let REF = null, STORE = null, ME = LS.get('mn-me', null), HASH = LS.get('mn-hash', null);
-const DB = { annonces: {}, photos: {}, marks: {}, notes: {}, visites: {}, users: {}, carnets: {}, majs: {} };
+const DB = { annonces: {}, photos: {}, marks: {}, notes: {}, visites: {}, users: {}, carnets: {}, majs: {}, envs: {} };
 const AN = {};                 // analyses en cache
 let SEL = new Set(LS.get('mn-sel', []));
 const saveSel = () => LS.set('mn-sel', [...SEL]);
@@ -50,6 +50,7 @@ function subscribe() {
   let first = true;
   const rerender = () => { if (first) return; clearTimeout(subscribe.tm); subscribe.tm = setTimeout(() => route(true), 60); };
   ['annonces', 'photos', 'marks', 'notes', 'visites', 'users', 'carnets', 'majs'].forEach(k => STORE.on(k, v => { DB[k] = v || {}; if (k === 'annonces' || k === 'users') for (const id in AN) delete AN[id]; rerender(); }));
+  STORE.on('envs', v => { DB.envs = v || {}; });
   setTimeout(() => { first = false; route(); }, 50);
   STORE.update('users/' + ME.key, { n: ME.name, t: Date.now() });
 }
@@ -188,8 +189,8 @@ function passes(a, f) {
   if (f.sansTravaux && a.travaux !== 'aucun') return false;
   if (f.logement2 && !a.logement2) return false;
   if (f.dpe.length && !f.dpe.includes(a.dpe)) return false;
-  const vis = Object.keys(DB.visites[a.id] || {}).length > 0;
-  if (f.visite === 'oui' && !vis) return false; if (f.visite === 'non' && vis) return false;
+  const vst = visitState(a), vis = vst.visited;
+  if (f.visite === 'oui' && !vis) return false; if (f.visite === 'non' && (vis || vst.next)) return false; if (f.visite === 'prevue' && !vst.next) return false;
   if (f.auteur && a.byKey !== f.auteur) return false;
   if (f.plateformes.length && !liens(a).some(l => f.plateformes.includes(l.site))) return false;
   if (f.loc === 'precise' && !(s && (s.prec === 'adresse' || s.prec === 'gps'))) return false;
@@ -243,7 +244,7 @@ function cardHtml(a) {
       <div class="chips">${chipsHtml(a)}</div>
       <div class="links">${linksHtml(a, true)}</div>
     </div>
-    <div class="ft"><div class="marks">${marksHtml(a.id) || '<span class="small muted">Pas encore trié</span>'}</div><span style="flex:1"></span>${vis ? `<span class="chip ok">Visité</span>` : ''}${nNotes ? `<span class="chip">${nNotes} note${nNotes > 1 ? 's' : ''}</span>` : ''}${x.elimKo.length ? `<span class="chip" style="background:var(--bad-soft);color:var(--bad)" title="${esc(x.elimKo.join(', '))}">Éliminatoire</span>` : ''}</div>
+    <div class="ft"><div class="marks">${marksHtml(a.id) || '<span class="small muted">Pas encore trié</span>'}</div><span style="flex:1"></span>${visitChip(a)}${nNotes ? `<span class="chip">${nNotes} note${nNotes > 1 ? 's' : ''}</span>` : ''}${x.elimKo.length ? `<span class="chip" style="background:var(--bad-soft);color:var(--bad)" title="${esc(x.elimKo.join(', '))}">Éliminatoire</span>` : ''}</div>
   </article>`;
 }
 
@@ -287,7 +288,7 @@ function vListe() {
     <div class="fld" style="grid-column:1/-1"><span>Équipements et état</span><div class="checks">${[['piscine', 'Piscine'], ['garage', 'Garage'], ['clim', 'Clim'], ['climRev', 'Clim réversible'], ['cave', 'Cave / sous-sol'], ['plainpied', 'Plain-pied'], ['nonMitoyen', 'Non mitoyenne'], ['sansTravaux', 'Sans travaux'], ['logement2', '2 logements'], ['elimOk', 'Masquer les éliminatoires']].map(([k, l]) => `<label><input type="checkbox" data-fb="${k}" ${F[k] ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
     <div class="fld" style="grid-column:1/-1"><span>DPE</span>${multi('dpe', 'ABCDEFG'.split('').map(x => [x, x]), F.dpe)}</div>
     <h4>Suivi</h4>
-    <div class="fld"><label>Visite</label><select class="inp" data-f="visite"><option value="">Indifférent</option><option value="oui" ${F.visite === 'oui' ? 'selected' : ''}>Visités</option><option value="non" ${F.visite === 'non' ? 'selected' : ''}>Non visités</option></select></div>
+    <div class="fld"><label>Visite</label><select class="inp" data-f="visite"><option value="">Indifférent</option><option value="oui" ${F.visite === 'oui' ? 'selected' : ''}>Visités</option><option value="prevue" ${F.visite === 'prevue' ? 'selected' : ''}>Visite prévue</option><option value="non" ${F.visite === 'non' ? 'selected' : ''}>Non visités</option></select></div>
     <div class="fld"><label>Ajouté par</label><select class="inp" data-f="auteur"><option value="">Tout le monde</option>${users.map(u => `<option value="${esc(u.k)}" ${F.auteur === u.k ? 'selected' : ''}>${esc(u.n)}</option>`).join('')}</select></div>
     <div class="fld" style="grid-column:1/-1"><span>Plateformes</span>${multi('plateformes', plats, F.plateformes)}</div>
     <div class="row" style="grid-column:1/-1"><button class="btn" id="reset">Effacer les filtres</button></div>
@@ -453,6 +454,8 @@ function vFiche(id) {
       ${s.my ? `<p class="small" style="margin:8px 0 0">Notre secteur My Maps : <b>${esc(s.my.n)}</b> (${esc(s.my.v.toLowerCase())}, ${s.my.d} m).</p>` : ''}` : `<p class="small" style="margin:10px 0 0">${esc(s.quartier || '')} : ${x.commune && x.commune.del != null ? `délinquance enregistrée ${String(x.commune.del).replace('.', ',')} faits / 1 000 hab. (moyenne 48,4).` : 'pas de donnée de délinquance.'} ${x.commune && x.commune.gare ? `Gare de Nîmes à ~${x.commune.gare} min en voiture.` : ''}</p>`}
       ${s.bou ? `<p class="small" style="margin:8px 0 0">Boussole : domicile « ${esc(s.bou.n)} » à ${s.bou.d} m · meilleure combinaison ${esc(s.bou.best)} · score ${s.bou.score}.</p>` : ''}` : `<p class="warnbox">Bien non localisé : indique le quartier (Corriger) ou l'adresse exacte ci-dessous.</p>`}
     </div>
+    <div class="card pad"><div class="sec-h"><h2>Bruit</h2><span class="small muted">données de l'État</span></div><div id="env-bruit"><p class="small muted" style="margin:0">Analyse en cours…</p></div></div>
+    <div class="card pad"><div class="sec-h"><h2>Inondation</h2><span class="small muted">Géorisques</span></div><div id="env-inond"><p class="small muted" style="margin:0">Interrogation de Géorisques…</p></div></div>
     ${s ? `<div class="card pad"><div class="sec-h"><h2>Trajets estimés</h2><span class="small muted">modèle Boussole</span></div><div class="zl">
       <div><span>Gare de Nîmes</span><span>${s.gare.km} km · ${s.nimes ? '~' + s.gare.walk + ' min à pied (' + esc(s.gare.cat) + ')' : esc(s.gare.cat)}</span></div>
       ${s.ecoles.map(e => `<div><span>École ${SN[e.k]}</span><span>${e.d} km${e.car ? ' · ' + e.car[0] + '–' + e.car[1] + ' min en voiture' : ''}</span></div>`).join('')}
@@ -470,7 +473,8 @@ function vFiche(id) {
       <form id="f-ct" class="editgrid" style="margin-top:10px" hidden>${[['agence', 'Agence'], ['agent', 'Agent'], ['tel', 'Téléphone'], ['email', 'E-mail'], ['ref', 'Référence']].map(([k, l]) => `<div class="fld"><label for="c-${k}">${l}</label><input class="inp" id="c-${k}" value="${esc(a[k] || '')}"></div>`).join('')}<div class="row" style="grid-column:1/-1"><button class="btn primary sm">Enregistrer</button></div></form></div>
     <div class="card pad"><div class="sec-h"><h2>Agences et agents</h2></div>${agencesHtml(a)}</div>
     <div class="card pad"><div class="sec-h"><h2>Visites</h2></div>
-      <div class="notes">${vis.map(([k, v]) => `<div class="note"><div class="h">${avatar(v.k, v.by)}<b>${esc(v.by)}</b> · visite du ${dfmt(v.date)}${v.k === ME.key ? ` <button class="btn sm ghost" data-delvis="${k}" style="margin-left:auto">Supprimer</button>` : ''}</div>${v.txt ? `<p>${esc(v.txt)}</p>` : ''}</div>`).join('') || '<p class="small muted" style="margin:0">Pas encore visité.</p>'}</div>
+      ${carnetVisits(a.id).length ? `<div class="zl" style="margin-bottom:8px">${carnetVisits(a.id).sort((p, q) => (q.date + q.heure).localeCompare(p.date + p.heure)).map(v => `<div><span>${v.date <= today() ? 'Visité' : 'Visite prévue'} le ${esc(vdt(v))}</span><a href="#carnet/${esc(v.cid)}">${esc(v.titre)}</a></div>`).join('')}</div>` : ''}
+      <div class="notes">${vis.map(([k, v]) => `<div class="note"><div class="h">${avatar(v.k, v.by)}<b>${esc(v.by)}</b> · visite du ${dfmt(v.date)}${v.k === ME.key ? ` <button class="btn sm ghost" data-delvis="${k}" style="margin-left:auto">Supprimer</button>` : ''}</div>${v.txt ? `<p>${esc(v.txt)}</p>` : ''}</div>`).join('') || (carnetVisits(a.id).length ? '' : '<p class="small muted" style="margin:0">Pas encore visité.</p>')}</div>
       <form id="f-vis" class="grid" style="margin-top:10px"><div class="row"><input class="inp" type="date" id="v-date" required style="width:auto"><input class="inp" id="v-txt" placeholder="Impressions (facultatif)" style="flex:1 1 200px"></div><button class="btn sm">Noter une visite</button></form></div>
     <div class="card pad"><div class="sec-h"><h2>Notes</h2></div>
       <div class="notes">${notes.map(([k, n]) => `<div class="note"><div class="h">${avatar(n.k, n.by)}<b>${esc(n.by)}</b> · ${dtfmt(n.t)}${n.k === ME.key ? ` <button class="btn sm ghost" data-delnote="${k}" style="margin-left:auto">Supprimer</button>` : ''}</div><p>${esc(n.txt)}</p></div>`).join('') || '<p class="small muted" style="margin:0">Aucune note.</p>'}</div>
@@ -480,6 +484,7 @@ function vFiche(id) {
   bindFiche(a, x);
 }
 function bindFiche(a, x) {
+  FMAP = null; setTimeout(() => fillEnv(a), 0);
   bindAgences(a);
   if ($('#unret')) $('#unret').onclick = async () => { await STORE.update('annonces/' + a.id, { statut: null, statutManuel: true, retireeLe: null, retireeMotif: null }); toast('Annonce remise dans les annonces actives'); };
   const id = a.id, s = x.secteur;
@@ -534,7 +539,7 @@ function bindFiche(a, x) {
   $('#ph-go').onclick = async () => { const u = $('#ph-url').value.trim(); if (!/^https?:\/\//.test(u)) return; await STORE.update('annonces/' + id, { photoUrl: u }); await STORE.set('photos/' + id, null); toast('Photo enregistrée'); };
   // mini-carte
   if (s && x.loc) {
-    const mm = L.map('minimap', { zoomControl: true, scrollWheelZoom: false, attributionControl: false }).setView([x.loc.lat, x.loc.lon], x.loc.prec === 'commune' ? 13 : 15);
+    const mm = L.map('minimap', { zoomControl: true, scrollWheelZoom: false, attributionControl: false }).setView([x.loc.lat, x.loc.lon], x.loc.prec === 'commune' ? 13 : 15); FMAP = mm;
     baseLayers()['Plan IGN'].addTo(mm); const g = L.layerGroup().addTo(mm); overlayZones(g); overlayPoints(g);
     if (x.loc.r >= 300) L.circle([x.loc.lat, x.loc.lon], { radius: x.loc.r, color: '#3C5C8F', weight: 1.5, dashArray: '5 5', fillOpacity: .06 }).addTo(mm);
     L.marker([x.loc.lat, x.loc.lon], { icon: pinIcon(a, shortId(a.id)) }).addTo(mm);
@@ -1045,56 +1050,80 @@ async function newCarnet(ids) {
   const cid = await STORE.push('carnets', c); logj('a créé un carnet de visites'); location.hash = '#carnet/' + cid;
 }
 function defAdr(id) { const a = DB.annonces[id]; if (!a) return ''; return (a.adresseGeo && a.adresseGeo.label) || a.adresse || ''; }
+const WARM = new Set();
+let CNSAVE = null, LASTPDF = null;
+function carnetArchive(c) { return !!c.archive || (c.date && c.date < today()); }
 function vCarnets() {
-  const C = carnetsList();
+  const C = carnetsList(), up = C.filter(c => !carnetArchive(c)), ar = C.filter(carnetArchive);
+  const card = c => { const it = items(c); return `<a class="card pad cncard ${carnetArchive(c) ? 'arch' : ''}" href="#carnet/${esc(c.cid)}"><div class="eyebrow">${c.date ? esc(new Date(c.date).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })) : 'sans date'}${carnetArchive(c) ? ' · archivé' : ''}</div><h3 style="margin:4px 0">${esc(c.titre || 'Carnet')}</h3><p class="small muted" style="margin:0">${it.length} visite${it.length > 1 ? 's' : ''} · créé par ${esc(c.by || '?')}</p><p class="small" style="margin:6px 0 0">${it.slice().sort((p, q) => (p.heure || '99').localeCompare(q.heure || '99')).map(i => (i.heure ? esc(i.heure.replace(':', 'h')) + ' ' : '') + esc(i.id)).join(' · ')}</p></a>`; };
   $('#app').innerHTML = `<div class="wrap">
   <div class="page-h"><div><div class="eyebrow">Préparer une tournée</div><h1>Carnets de visites</h1></div><div class="row"><button class="btn ochre" id="cn-new">+ Nouveau carnet</button>${SEL.size ? `<button class="btn" id="cn-sel">Créer avec la sélection (${SEL.size})</button>` : ''}</div></div>
-  <p class="muted" style="margin-top:0">Choisis les biens, l'ordre, l'heure et l'adresse de chaque visite, puis génère un PDF à partager (WhatsApp, e-mail…) ou à imprimer. Les carnets sont partagés entre vous.</p>
-  ${C.length ? `<div class="cards">${C.map(c => { const it = items(c); return `<a class="card pad cncard" href="#carnet/${esc(c.cid)}"><div class="eyebrow">${c.date ? esc(new Date(c.date).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })) : 'sans date'}</div><h3 style="margin:4px 0">${esc(c.titre || 'Carnet')}</h3><p class="small muted" style="margin:0">${it.length} visite${it.length > 1 ? 's' : ''} · créé par ${esc(c.by || '?')}</p><p class="small" style="margin:6px 0 0">${it.slice().sort((p, q) => (p.heure || '99').localeCompare(q.heure || '99')).map(i => (i.heure ? esc(i.heure) + ' ' : '') + esc(i.id)).join(' · ')}</p></a>`; }).join('')}</div>` : '<div class="card empty"><p><b>Aucun carnet pour l\'instant.</b></p><p>Crée un carnet vide, ou sélectionne des biens dans la liste puis « Carnet de visites ».</p></div>'}
+  <p class="muted" style="margin-top:0">Choisis les biens, l'ordre, l'heure et l'adresse de chaque visite, les questions à poser, puis génère un PDF à partager (WhatsApp, e-mail…) ou à imprimer. Les biens d'un carnet sont marqués « visité » dans les annonces à la date prévue. Les carnets passés sont archivés ici et restent consultables.</p>
+  <h2 class="h-sec">À venir <span class="muted">(${up.length})</span></h2>
+  ${up.length ? `<div class="cards">${up.map(card).join('')}</div>` : '<div class="card empty"><p>Aucun carnet à venir. Crée un carnet vide, ou sélectionne des biens dans la liste puis « Carnet de visites ».</p></div>'}
+  <h2 class="h-sec">Archives <span class="muted">(${ar.length})</span></h2>
+  ${ar.length ? `<div class="cards">${ar.map(card).join('')}</div>` : '<p class="small muted">Les carnets dont la date est passée, ou que tu archives, apparaîtront ici.</p>'}
   </div>`;
   $('#cn-new').onclick = () => newCarnet([]);
   if ($('#cn-sel')) $('#cn-sel').onclick = () => newCarnet([...SEL]);
 }
-let CNSAVE = null, LASTPDF = null;
+function suggQ(a) { const e = { bruit: bruitOf(a), inond: inondCached(a) }; return ENV.questions(a, an(a), e); }
+function qsel(it, sugg) { return Array.isArray(it.questions) ? it.questions : sugg.slice(0, 5); }
 function vCarnetEdit(cid) {
   const c0 = (DB.carnets || {})[cid]; if (!c0) { $('#app').innerHTML = `<div class="wrap"><a class="backlink" href="#carnet">← Carnets</a><div class="card empty">Carnet introuvable.</div></div>`; return; }
   const c = JSON.parse(JSON.stringify(c0)); c.items = items(c);
   const save = (now) => { clearTimeout(CNSAVE); const go = () => STORE.set('carnets/' + cid, Object.assign({}, c, { maj: Date.now(), majBy: ME.name })); if (now) return go(); CNSAVE = setTimeout(go, 700); };
   const avail = list().filter(a => a.statut !== 'retiree' && !c.items.some(i => i.id === a.id)).sort((p, q) => p.id.localeCompare(q.id));
   const gmaps = (() => { const ad = c.items.map(i => i.adresse).filter(Boolean); if (!ad.length) return ''; const enc = s => encodeURIComponent(s); return 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + enc(ad[ad.length - 1]) + (ad.length > 1 ? '&waypoints=' + ad.slice(0, -1).map(enc).join('%7C') : ''); })();
-  $('#app').innerHTML = `<div class="wrap" style="max-width:980px">
+  const arch = carnetArchive(c);
+  $('#app').innerHTML = `<div class="wrap" style="max-width:1000px">
   <a class="backlink" href="#carnet">← Carnets</a>
+  ${arch ? `<div class="warnbox" style="margin-bottom:10px">Carnet archivé${c.archive ? '' : ' (date passée)'} : il reste consultable et modifiable.</div>` : ''}
   <div class="card pad grid">
     <div class="editgrid"><div class="fld" style="grid-column:span 2"><label for="cn-t">Titre</label><input class="inp" id="cn-t" value="${esc(c.titre || '')}"></div><div class="fld"><label for="cn-d">Date des visites</label><input class="inp" type="date" id="cn-d" value="${esc(c.date || '')}"></div></div>
     <p class="small muted" style="margin:0">Créé par ${esc(c.by || '?')}${c.majBy ? ` · modifié par ${esc(c.majBy)} le ${dtfmt(c.maj)}` : ''}. Les modifications sont enregistrées automatiquement.</p>
   </div>
-  <div class="cvlist">${c.items.map((it, i) => { const a = ann(it.id); const ct = a ? contactOf(a) : {}; return `<div class="card cv" data-i="${i}">
+  <div class="cvlist">${c.items.map((it, i) => { const a = ann(it.id); const ct = a ? contactOf(a) : {}; const sg = a ? suggQ(a) : []; const sel = qsel(it, sg); const perso = sel.filter(q => !sg.includes(q)); return `<div class="card cv" data-i="${i}">
     <div class="cv-n"><b>${i + 1}</b><button class="btn sm ghost" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Monter">▲</button><button class="btn sm ghost" data-down="${i}" ${i === c.items.length - 1 ? 'disabled' : ''} aria-label="Descendre">▼</button></div>
     <div class="cv-b">
       <div class="cv-top">${a ? `<a href="#fiche/${encodeURIComponent(a.id)}" class="cv-ph">${photoHtml(a.id)}</a>` : ''}<div><b>${esc(it.id)}</b>${a ? ` · ${esc(lieu(a))}<div class="small muted">${eur(prixActuel(a))} · ${a.surface || '?'} m² · ${a.chambres ?? '?'} ch. · terrain ${a.terrain ? nf.format(a.terrain) + ' m²' : '?'} · ${verdictPill(a)}</div><div class="small">${esc([ct.agence, ct.agent].filter(Boolean).join(' · ') || 'Contact non renseigné')}${ct.tel ? ` · <a href="tel:${esc(ct.tel.replace(/\s/g, ''))}">${esc(ct.tel)}</a>` : ''}</div>` : '<div class="small" style="color:var(--bad)">Annonce supprimée de la base</div>'}${a && a.statut === 'retiree' ? '<div class="small" style="color:var(--bad)">Annonce retirée des sites</div>' : ''}</div></div>
       <div class="cv-f"><div class="fld"><label>Heure</label><input class="inp" type="time" data-f="heure" value="${esc(it.heure || '')}"></div>
-      <div class="fld" style="flex:3 1 260px"><label>Adresse du rendez-vous</label><input class="inp" data-f="adresse" value="${esc(it.adresse || '')}" placeholder="Adresse donnée par l'agence">${!it.adresse && defAdr(it.id) ? `<button class="linkbtn" data-useadr="${i}">Utiliser l'adresse de la fiche : ${esc(defAdr(it.id))}</button>` : ''}</div>
-      <div class="fld" style="flex:3 1 260px"><label>Note pour cette visite</label><input class="inp" data-f="note" value="${esc(it.note || '')}" placeholder="Code portail, questions à poser…"></div></div>
+      <div class="fld" style="flex:3 1 280px"><label>Adresse du rendez-vous</label><input class="inp" data-f="adresse" value="${esc(it.adresse || '')}" placeholder="Adresse donnée par l'agence">${!it.adresse && defAdr(it.id) ? `<button class="linkbtn" data-useadr="${i}">Utiliser l'adresse de la fiche : ${esc(defAdr(it.id))}</button>` : ''}</div></div>
+      <div class="fld" style="margin-top:8px"><label>Notes pour cette visite</label><textarea class="inp cv-note" data-f="note" rows="5" placeholder="Code portail, rendez-vous, points à vérifier… (Entrée pour passer à la ligne)">${esc(it.note || '')}</textarea></div>
+      ${a ? `<details class="cv-q" ${sel.length ? 'open' : ''}><summary><b>Questions à poser</b> <span class="muted small">(${sel.length} retenue${sel.length > 1 ? 's' : ''} · suggestions tirées de l'analyse du bien)</span></summary>
+        <div class="qlist">${sg.map(q => `<label class="qitem"><input type="checkbox" data-q="${i}" value="${esc(q)}" ${sel.includes(q) ? 'checked' : ''}><span>${esc(q)}</span></label>`).join('')}
+        ${perso.map(q => `<div class="qitem perso"><span>✎ ${esc(q)}</span><button class="linkbtn" data-qdel="${i}" data-qv="${esc(q)}">retirer</button></div>`).join('')}</div>
+        <div class="row" style="margin-top:6px"><input class="inp" data-qadd="${i}" placeholder="Ajouter ta propre question" style="flex:1 1 260px"><button class="btn sm" data-qaddb="${i}">Ajouter</button></div></details>` : ''}
     </div>
     <button class="btn sm ghost cv-x" data-del="${i}" aria-label="Retirer ${esc(it.id)} du carnet">✕</button></div>`; }).join('') || '<div class="card empty">Aucun bien dans ce carnet. Ajoute-les ci-dessous.</div>'}</div>
   <div class="card pad row" style="margin-top:10px"><select class="inp" id="cn-add" style="flex:1 1 260px"><option value="">Ajouter un bien…</option>${avail.map(a => `<option value="${esc(a.id)}">${esc(a.id)} · ${esc(lieu(a))} · ${eur(prixActuel(a))}${markOf(a.id, ME.key) === 'fav' ? ' ★' : ''}</option>`).join('')}</select><button class="btn" id="cn-addb">Ajouter</button><button class="btn ghost" id="cn-sort">Trier par heure</button></div>
   <div class="card pad grid" style="margin-top:10px">
-    <div class="row"><button class="btn primary" id="cn-pdf" ${c.items.length ? '' : 'disabled'}>Générer le PDF du carnet</button>${gmaps ? `<a class="btn" href="${esc(gmaps)}" target="_blank" rel="noopener">Itinéraire Google Maps</a>` : ''}<button class="btn ghost" id="cn-delc" style="margin-left:auto">Supprimer ce carnet</button></div>
-    <div id="cn-out" class="small muted">Le PDF contient une page récapitulative (heures, biens, adresses, contacts) puis une page par visite (photo, caractéristiques, secteur, points de vigilance, à vérifier, vos notes).</div>
+    <div class="row"><button class="btn primary" id="cn-pdf" ${c.items.length ? '' : 'disabled'}>Générer le PDF du carnet</button>${gmaps ? `<a class="btn" href="${esc(gmaps)}" target="_blank" rel="noopener">Itinéraire Google Maps</a>` : ''}<button class="btn ghost" id="cn-arch">${c.archive ? 'Désarchiver' : 'Archiver'}</button><button class="btn ghost" id="cn-delc" style="margin-left:auto">Supprimer ce carnet</button></div>
+    <div id="cn-out" class="small muted">Le PDF contient une page récapitulative (heures, biens, adresses, contacts) puis une page A4 par visite : photo, lien de l'annonce, contact, caractéristiques, secteur, bruit, inondation, questions à poser, points de vigilance et vos notes.</div>
   </div></div>`;
   $('#cn-t').oninput = e => { c.titre = e.target.value; save(); };
   $('#cn-d').onchange = e => { c.date = e.target.value; save(true); };
   $$('.cv').forEach(el => { const i = +el.dataset.i; $$('[data-f]', el).forEach(inp => { inp.oninput = () => { c.items[i][inp.dataset.f] = inp.value; save(); }; inp.onchange = () => save(true); }); });
+  const qs = i => { const a = ann(c.items[i].id); return a ? qsel(c.items[i], suggQ(a)) : []; };
+  $$('[data-q]').forEach(cb => cb.onchange = () => { const i = +cb.dataset.q; const cur = qs(i).slice(); const v = cb.value; c.items[i].questions = cb.checked ? [...new Set([...cur, v])] : cur.filter(q => q !== v); save(true); });
+  $$('[data-qdel]').forEach(b => b.onclick = () => { const i = +b.dataset.qdel; c.items[i].questions = qs(i).filter(q => q !== b.dataset.qv); save(true); });
+  $$('[data-qaddb]').forEach(b => b.onclick = () => { const i = +b.dataset.qaddb; const inp = $(`[data-qadd="${i}"]`); const v = inp.value.trim(); if (!v) return; c.items[i].questions = [...qs(i), v]; inp.value = ''; save(true); });
+  $$('[data-qadd]').forEach(inp => inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $(`[data-qaddb="${inp.dataset.qadd}"]`).click(); } });
   $$('[data-useadr]').forEach(b => b.onclick = () => { const i = +b.dataset.useadr; c.items[i].adresse = defAdr(c.items[i].id); save(true); });
   $$('[data-up]').forEach(b => b.onclick = () => { const i = +b.dataset.up; [c.items[i - 1], c.items[i]] = [c.items[i], c.items[i - 1]]; save(true); });
   $$('[data-down]').forEach(b => b.onclick = () => { const i = +b.dataset.down; [c.items[i + 1], c.items[i]] = [c.items[i], c.items[i + 1]]; save(true); });
   $$('[data-del]').forEach(b => b.onclick = () => { c.items.splice(+b.dataset.del, 1); save(true); });
   $('#cn-addb').onclick = () => { const id = $('#cn-add').value; if (!id) return; c.items.push({ id, heure: '', adresse: defAdr(id), note: '' }); save(true); };
   $('#cn-sort').onclick = () => { c.items.sort((p, q) => (p.heure || '99:99').localeCompare(q.heure || '99:99')); save(true); };
+  $('#cn-arch').onclick = () => { c.archive = !c.archive || null; save(true); toast(c.archive ? 'Carnet archivé' : 'Carnet désarchivé'); };
   $('#cn-delc').onclick = async () => { if (!confirm('Supprimer définitivement ce carnet de visites ? Les annonces ne sont pas touchées.')) return; await STORE.remove('carnets/' + cid); location.hash = '#carnet'; };
-  $('#cn-pdf').onclick = async () => { save(true); LASTPDF = { cid, busy: true }; $('#cn-out').textContent = 'Préparation du PDF…'; try { const r = await carnetPdf(c); LASTPDF = { cid, r }; showPdfOut($('#cn-out'), r); } catch (e) { console.warn(e); LASTPDF = null; $('#cn-out').innerHTML = '<span style="color:var(--bad)">Le PDF n\'a pas pu être créé : ' + esc(e.message) + '</span>'; } };
+  $('#cn-pdf').onclick = async () => { save(true); LASTPDF = { cid, busy: true }; $('#cn-out').textContent = 'Préparation du PDF (analyse bruit et inondation de chaque bien)…'; try { const r = await carnetPdf(c); LASTPDF = { cid, r }; showPdfOut($('#cn-out'), r); } catch (e) { console.warn(e); LASTPDF = null; $('#cn-out').innerHTML = '<span style="color:var(--bad)">Le PDF n\'a pas pu être créé : ' + esc(e.message) + '</span>'; } };
   if (LASTPDF && LASTPDF.cid === cid) { if (LASTPDF.busy) $('#cn-out').textContent = 'Préparation du PDF…'; else showPdfOut($('#cn-out'), LASTPDF.r); }
+  // analyses d'environnement en arrière-plan, pour affiner les questions suggérées
+  const todo = c.items.map(it => ann(it.id)).filter(a => a && !WARM.has(a.id));
+  if (todo.length || !WARM.has('_env')) { WARM.add('_env'); todo.forEach(a => WARM.add(a.id)); ENV.load().then(() => Promise.all(todo.map(a => inondOf(a).catch(() => null)))).then(() => { if (location.hash === '#carnet/' + cid && !(document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName))) vCarnetEdit(cid); }).catch(() => { }); }
 }
+
 function contactOf(a) {
   const L = Object.values(a.liens || {}).filter(l => l && !l.inactif);
   const l = L.find(x => x.tel) || L.find(x => x.agent) || L[0] || {};
@@ -1107,7 +1136,7 @@ function showPdfOut(out, r) {
   $('#pdf-print').onclick = () => { const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'; f.src = r.url; document.body.appendChild(f); f.onload = () => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { window.open(r.url, '_blank'); } }; setTimeout(() => f.remove(), 60000); };
 }
 async function jspdf() { if (!window.jspdf) await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'); return window.jspdf.jsPDF; }
-const PT = s => String(s == null ? '' : s).replace(/[\u2192\u2794]/g, '->').replace(/[\u2713\u2714]/g, 'oui').replace(/[\u2715\u2717]/g, 'non').replace(/\u2605/g, '*').replace(/[\u2264]/g, '<=').replace(/[\u2265]/g, '>=').replace(/\u202f|\u00a0/g, ' ').replace(/[^\x20-\x7E\xA0-\xFF\u2018\u2019\u201C\u201D\u2013\u2014\u2026\u20AC\u0152\u0153\u2022\n]/g, '');
+const PT = s => String(s == null ? '' : s).replace(/\u00b2/g, '2').replace(/[\u2192\u2794]/g, '->').replace(/[\u2713\u2714]/g, 'oui').replace(/[\u2715\u2717]/g, 'non').replace(/\u2605/g, '*').replace(/[\u2264]/g, '<=').replace(/[\u2265]/g, '>=').replace(/\u202f|\u00a0/g, ' ').replace(/[^\x20-\x7E\xA0-\xFF\u2018\u2019\u201C\u201D\u2013\u2014\u2026\u20AC\u0152\u0153\u2022\n]/g, '');
 const peur = v => v == null ? '—' : nf.format(Math.round(v)).replace(/\u202f|\u00a0/g, ' ') + ' €';
 function imgData(src) {
   return new Promise(ok => { if (!src) return ok(null); const img = new Image(); img.crossOrigin = 'anonymous'; img.referrerPolicy = 'no-referrer'; const t = setTimeout(() => ok(null), 6000);
@@ -1116,57 +1145,90 @@ function imgData(src) {
 }
 async function carnetPdf(c) {
   const J = await jspdf(); const doc = new J({ unit: 'mm', format: 'a4' });
-  const W = 210, H = 297, M = 14, IND = [34, 56, 92], OCH = [185, 122, 30], GR = [110, 115, 125];
+  const W = 210, H = 297, M = 12, IND = [34, 56, 92], OCH = [185, 122, 30], GR = [105, 110, 120], INK = [30, 34, 42], RED = [166, 61, 44], GRN = [69, 112, 46];
   const dateL = c.date ? new Date(c.date).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : '';
   const its = c.items.filter(i => DB.annonces[i.id]);
   const txt = (s, x, y, o) => doc.text(PT(s), x, y, o);
   const wrap = (s, w) => doc.splitTextToSize(PT(s), w);
-  const band = (t1, t2) => { doc.setFillColor(...IND); doc.rect(0, 0, W, 20, 'F'); doc.setFillColor(...OCH); doc.rect(0, 20, W, 1.2, 'F'); doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(9); txt('MAISONS NÎMES · CARNET DE VISITES', M, 8); doc.setFontSize(14); txt(t1, M, 15.5); doc.setFont('helvetica', 'normal'); doc.setFontSize(9); txt(t2, W - M, 15.5, { align: 'right' }); doc.setTextColor(30, 34, 42); };
-  // page récapitulative
+  const band = (t1, t2) => { doc.setFillColor(...IND); doc.rect(0, 0, W, 18, 'F'); doc.setFillColor(...OCH); doc.rect(0, 18, W, 1.1, 'F'); doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(8); txt('MAISONS NÎMES · CARNET DE VISITES', M, 6.5); doc.setFontSize(13); txt(t1, M, 13.8); doc.setFont('helvetica', 'normal'); doc.setFontSize(9); txt(t2, W - M, 13.8, { align: 'right' }); doc.setTextColor(...INK); };
+  const envs = await Promise.all(its.map(it => envFor(ann(it.id)).catch(() => ({}))));
+  // ---- page récapitulative (inchangée dans son principe)
   band(c.titre || 'Carnet de visites', dateL);
-  let y = 30; doc.setFontSize(10); doc.setTextColor(...GR); txt(`${its.length} visite${its.length > 1 ? 's' : ''} · préparé par ${ME.name} le ${new Date().toLocaleDateString('fr-FR')}`, M, y); y += 8;
-  const cols = [[M, 16, 'Heure'], [M + 16, 52, 'Bien'], [M + 68, 62, 'Adresse'], [M + 130, 52, 'Contact']];
-  doc.setFillColor(238, 234, 225); doc.rect(M, y - 5, W - 2 * M, 7, 'F'); doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(30, 34, 42); cols.forEach(([x, , l]) => txt(l, x + 1.5, y)); y += 6;
+  let y = 28; doc.setFontSize(10); doc.setTextColor(...GR); txt(`${its.length} visite${its.length > 1 ? 's' : ''} · préparé par ${ME.name} le ${new Date().toLocaleDateString('fr-FR')}`, M, y); y += 8;
+  const cols = [[M, 16, 'Heure'], [M + 16, 54, 'Bien'], [M + 70, 64, 'Adresse'], [M + 134, 52, 'Contact']];
+  doc.setFillColor(238, 234, 225); doc.rect(M, y - 5, W - 2 * M, 7, 'F'); doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(...INK); cols.forEach(([x, , l]) => txt(l, x + 1.5, y)); y += 6;
   doc.setFont('helvetica', 'normal');
-  its.forEach((it, i) => { const a = ann(it.id), ct = contactOf(a);
-    const c1 = wrap(it.heure || '—', 14), c2 = wrap(`${i + 1}. ${it.id}\n${lieu(a)}\n${peur(prixActuel(a))} · ${String(a.surface || '?').replace('.', ',')} m² · ${a.chambres ?? '?'} ch.`, 50), c3 = wrap(it.adresse || 'adresse à confirmer', 60), c4 = wrap([ct.agence, ct.agent, ct.tel].filter(Boolean).join('\n') || '—', 50);
-    const h = Math.max(c1.length, c2.length, c3.length, c4.length) * 4.3 + 3; if (y + h > H - 16) { doc.addPage(); band(c.titre || 'Carnet de visites', dateL); y = 32; }
-    doc.setFont('helvetica', 'bold'); doc.setTextColor(...OCH); doc.text(c1, cols[0][0] + 1.5, y); doc.setTextColor(30, 34, 42); doc.text(c2.slice(0, 1), cols[1][0] + 1.5, y); doc.setFont('helvetica', 'normal'); doc.text(c2.slice(1), cols[1][0] + 1.5, y + 4.3); doc.text(c3, cols[2][0] + 1.5, y); doc.text(c4, cols[3][0] + 1.5, y);
+  its.forEach((it, i) => { const a = ann(it.id), ct = contactOf(a), e = envs[i] || {};
+    const flags = [e.bruit && e.bruit.niv >= 1 ? 'bruit : ' + e.bruit.verdict.toLowerCase() : '', e.inond && e.inond.niv === 2 ? 'zone inondable' : ''].filter(Boolean).join(' · ');
+    const c1 = wrap(it.heure ? it.heure.replace(':', 'h') : '—', 14), c2 = wrap(`${i + 1}. ${it.id}\n${lieu(a)}\n${peur(prixActuel(a))} · ${String(a.surface || '?').replace('.', ',')} m² · ${a.chambres ?? '?'} ch.${flags ? '\n' + flags : ''}`, 52), c3 = wrap(it.adresse || 'adresse à confirmer', 62), c4 = wrap([ct.agence, ct.agent, ct.tel].filter(Boolean).join('\n') || '—', 50);
+    const h = Math.max(c1.length, c2.length, c3.length, c4.length) * 4.3 + 3; if (y + h > H - 16) { doc.addPage(); band(c.titre || 'Carnet de visites', dateL); y = 30; }
+    doc.setFont('helvetica', 'bold'); doc.setTextColor(...OCH); doc.text(c1, cols[0][0] + 1.5, y); doc.setTextColor(...INK); doc.text(c2.slice(0, 1), cols[1][0] + 1.5, y); doc.setFont('helvetica', 'normal'); doc.text(c2.slice(1), cols[1][0] + 1.5, y + 4.3); doc.text(c3, cols[2][0] + 1.5, y); doc.text(c4, cols[3][0] + 1.5, y);
     y += h; doc.setDrawColor(220, 214, 200); doc.line(M, y - 2.5, W - M, y - 2.5); });
   const ad = its.map(i => i.adresse).filter(Boolean);
-  if (ad.length) { y += 4; doc.setFontSize(9); doc.setTextColor(...IND); const u = 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + encodeURIComponent(ad[ad.length - 1]) + (ad.length > 1 ? '&waypoints=' + ad.slice(0, -1).map(encodeURIComponent).join('%7C') : ''); doc.textWithLink(PT('Ouvrir l\'itinéraire dans Google Maps'), M, y, { url: u }); doc.setTextColor(30, 34, 42); }
-  // une page par visite
+  if (ad.length) { y += 4; doc.setFontSize(9); doc.setTextColor(...IND); const u = 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + encodeURIComponent(ad[ad.length - 1]) + (ad.length > 1 ? '&waypoints=' + ad.slice(0, -1).map(encodeURIComponent).join('%7C') : ''); doc.textWithLink(PT('Ouvrir l\'itinéraire dans Google Maps'), M, y, { url: u }); doc.setTextColor(...INK); }
+  // ---- une page A4 par visite, mise en page ajustée pour tenir sur une page
   for (let i = 0; i < its.length; i++) {
-    const it = its[i], a = ann(it.id), x = an(a), s = x.secteur, ct = contactOf(a);
-    doc.addPage(); band(`${it.heure ? it.heure.replace(':', 'h') + ' · ' : ''}Visite ${i + 1} · ${it.id}`, lieu(a));
-    y = 28; doc.setFont('helvetica', 'bold'); doc.setFontSize(12); const tl = wrap(a.titre || lieu(a), W - 2 * M); doc.text(tl.slice(0, 2), M, y); y += tl.slice(0, 2).length * 5 + 1;
-    const im = await imgData(photo(a.id)); const top = y;
-    let rx = M; if (im) { const bw = 88, bh = Math.min(62, bw * im.h / im.w); doc.addImage(im.d, 'JPEG', M, y, bw, bh); rx = M + bw + 6; }
-    const kv = (k, v, yy, xx, w) => { doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...GR); txt(k, xx, yy); doc.setTextColor(30, 34, 42); doc.setFont('helvetica', 'bold'); doc.setFontSize(10); const l = wrap(v, w); doc.text(l, xx, yy + 4.2); return yy + 4.2 + l.length * 4.4 + 1.5; };
-    let ry = top + 3; const rw = W - M - rx;
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.setTextColor(...IND); txt(peur(prixActuel(a)), rx, ry + 3); ry += 9;
-    ry = kv('Adresse du rendez-vous', it.adresse || 'à confirmer avec l\'agence', ry, rx, rw);
-    ry = kv('Contact', [ct.agence, ct.agent, ct.tel, ct.email].filter(Boolean).join(' · ') || 'non renseigné', ry, rx, rw);
-    const others = liens(a).filter(l => !l.inactif); if (others.length > 1) ry = kv('Prix selon les sites', others.map(l => `${l.site}${l.agence ? ' (' + l.agence + ')' : ''} ${peur(l.prix)}`).join(' · '), ry, rx, rw);
-    y = Math.max(ry, im ? top + Math.min(62, 88 * im.h / im.w) : ry) + 4;
-    // caractéristiques en grille
+    const it = its[i], a = ann(it.id), x = an(a), s = x.secteur, ct = contactOf(a), e = envs[i] || {}, b = e.bruit, f = e.inond;
+    const im = await imgData(photo(a.id));
     const yes = v => v === true ? 'oui' : v === false ? 'non' : v || '?';
-    const grid = [['Surface', a.surface ? String(a.surface).replace('.', ',') + ' m²' : '?'], ['Terrain', a.terrain ? nf.format(a.terrain).replace(/\u202f/g, ' ') + ' m²' : '?'], ['Pièces / ch.', `${a.pieces ?? '?'} / ${a.chambres ?? '?'}${a.espacePlus ? ' +1' : ''}`], ['SdB / SdE / WC', `${a.sdb ?? '?'} / ${a.sde ?? '?'} / ${a.wc ?? '?'}`], ['Piscine', yes(a.piscine)], ['Clim', yes(a.clim)], ['Garage / places', `${yes(a.garage)} / ${a.places ?? '?'}`], ['DPE · année', `${a.dpe || '?'} · ${a.annee || '?'}`], ['Plain-pied', yes(a.plainpied)], ['Mitoyenneté', a.mitoyen === false ? 'non' : a.mitoyen === true ? 'oui' : a.mitoyen || '?'], ['Travaux', a.travaux || '?'], ['Score', x.score + '/100']];
-    const cw = (W - 2 * M) / 4; doc.setDrawColor(220, 214, 200);
-    grid.forEach(([k, v], j) => { const cx = M + (j % 4) * cw, cy = y + Math.floor(j / 4) * 11; doc.setFillColor(247, 245, 240); doc.roundedRect(cx + .5, cy, cw - 1, 10, 1.5, 1.5, 'F'); doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(...GR); txt(k, cx + 2.5, cy + 3.8); doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(30, 34, 42); txt(v, cx + 2.5, cy + 8.2); });
-    y += Math.ceil(grid.length / 4) * 11 + 4;
-    const section = (title, lines, color) => { lines = lines.filter(Boolean); if (!lines.length) return; if (y > H - 30) { doc.addPage(); band(`Visite ${i + 1} · ${it.id} (suite)`, lieu(a)); y = 30; } doc.setFont('helvetica', 'bold'); doc.setFontSize(10.5); doc.setTextColor(...(color || IND)); txt(title, M, y); y += 5; doc.setFont('helvetica', 'normal'); doc.setFontSize(9.2); doc.setTextColor(30, 34, 42); lines.forEach(l => { const w = wrap('• ' + l, W - 2 * M - 3); if (y + w.length * 4.2 > H - 14) { doc.addPage(); band(`Visite ${i + 1} · ${it.id} (suite)`, lieu(a)); y = 30; doc.setFont('helvetica', 'normal'); doc.setFontSize(9.2); doc.setTextColor(30, 34, 42); } doc.text(w, M + 2, y); y += w.length * 4.2 + .8; }); y += 2.5; };
-    if (s) section('Secteur et sécurité : ' + s.verdict, [s.raisons.join(' ; '), s.nimes && s.qpv ? `Quartier prioritaire le plus proche : ${s.qpv.n} à ${s.qpv.d} m` : '', s.nimes && s.jo && s.jo[0] ? `Avis de Jo le plus proche : ${s.jo[0].av} (${s.jo[0].n}, ${s.jo[0].d} m)` : '', `Analyse ${PREC[s.prec] || ''}.`], s.verdict === 'Vigilance renforcée' ? [166, 61, 44] : IND);
-    if (s) section('Trajets estimés (heure de pointe)', [s.julia[0] && s.julia[0].min ? `Julia : domicile, école ${{ LS: 'La Salle', ST: 'St-Stanislas', SV: 'St-Vincent' }[s.julia[0].k]} puis IFSI : ~${s.julia[0].min} min` : '', s.rt ? `Mathieu : 503e RT ${s.rt[0]}-${s.rt[1]} min` : '', `Gare de Nîmes : ${String(s.gare.km).replace('.', ',')} km`]);
-    section('Points de vigilance', x.vigilance, [166, 61, 44]);
-    section('À vérifier pendant la visite', [...x.elimInconnu.map(t => 'Critère à confirmer : ' + t), ...(x.aSavoir || []), a.wc == null ? 'Nombre de WC' : '', a.mitoyen == null ? 'Mitoyenneté' : '', a.clim === 'oui' ? 'Type de climatisation (réversible ?)' : '', 'Taxe foncière, état de la toiture, de l\'électricité et de la plomberie, nuisances sonores'], OCH);
-    section('Atouts', x.atouts, [79, 122, 53]);
-    const notes = Object.values(DB.notes[a.id] || {}).sort((p, q) => p.t - q.t).slice(-4).map(n => `${n.by} : ${n.txt}`);
-    section('Nos notes', [it.note ? 'Pour cette visite : ' + it.note : '', ...notes]);
-    const lk = liens(a).filter(l => !l.inactif)[0]; if (lk) { if (y > H - 20) { doc.addPage(); y = 30; } doc.setFontSize(9); doc.setTextColor(...IND); doc.textWithLink(PT('Voir l\'annonce en ligne (' + lk.site + ')'), M, y + 2, { url: lk.url }); }
+    const lk = liens(a).filter(l => !l.inactif);
+    const sg = ENV.questions(a, x, e), qs = qsel(it, sg);
+    const notes = Object.values(DB.notes[a.id] || {}).sort((p, q) => p.t - q.t).slice(-3).map(n => `${n.by} : ${n.txt}`);
+    const leftS = [
+      s && { t: 'Secteur et sécurité : ' + s.verdict, c: s.verdict === 'Vigilance renforcée' ? RED : s.verdict === 'Favorable' ? GRN : IND, l: [s.raisons.join(' ; '), s.nimes && s.qpv ? `QPV le plus proche : ${s.qpv.n} à ${s.qpv.d} m` : '', s.nimes && s.jo && s.jo[0] ? `Avis de Jo : ${s.jo[0].av} (${s.jo[0].n}, ${s.jo[0].d} m)` : '', `Analyse ${PREC[s.prec] || ''}.`] },
+      b && { t: 'Bruit : ' + b.verdict + (b.approx && !b.incertain ? ' (indicatif)' : ''), c: b.niv === 2 ? RED : (b.niv === 1 || b.incertain) ? OCH : GRN, l: [b.pourquoi.join(' ; '), ['autoroute', 'nationale', 'fer'].filter(k => b.majeures[k]).map(k => `${b.majeures[k].nom} ${b.majeures[k].d < 1000 ? b.majeures[k].d + ' m' : String(Math.round(b.majeures[k].d / 100) / 10).replace('.', ',') + ' km'}`).join(' · '), b.lden != null ? `Carte de bruit de l'État : Lden ${b.lden}${b.lden >= 75 ? '+' : '-' + (b.lden + 5)} dB(A)` : ''] },
+      f && { t: 'Inondation : ' + (f.niv === 2 ? 'zone à risque à cet endroit' : f.niv === 1 ? 'pas de zone identifiée ici' : 'pas de risque identifié') + (f.approx ? ' (indicatif)' : ''), c: f.niv === 2 ? RED : GRN, l: [f.catnat10.length ? `${f.catnat10.length} arrêté(s) CatNat inondation dans la commune depuis 10 ans (dernier : ${f.catnat10[0].deb})` : 'Aucun arrêté CatNat inondation depuis 10 ans dans la commune', f.ppr.length ? 'PPRi : ' + f.ppr.map(p => p.nom + (p.revision ? ' (en révision)' : '')).join(', ') : '', f.nappe && /existant/i.test(f.nappe.adresse || '') ? 'Remontée de nappe : ' + f.nappe.adresse.toLowerCase() : '', f.argile && f.argile.adresse ? 'Argiles : ' + f.argile.adresse.toLowerCase() : ''] },
+      s && { t: 'Trajets estimés (heure de pointe)', c: IND, l: [s.julia[0] && s.julia[0].min ? `Julia : école ${{ LS: 'La Salle', ST: 'St-Stanislas', SV: 'St-Vincent' }[s.julia[0].k]} puis IFSI ~${s.julia[0].min} min` : '', s.rt ? `Mathieu : 503e RT ${s.rt[0]}-${s.rt[1]} min` : '', `Gare de Nîmes : ${String(s.gare.km).replace('.', ',')} km`] },
+      { t: 'Atouts', c: GRN, l: x.atouts.slice(0, 5) },
+    ].filter(Boolean);
+    const rightS = [
+      { t: 'Questions à poser', c: OCH, l: qs, box: true },
+      { t: 'Points de vigilance', c: RED, l: x.vigilance.slice(0, 5) },
+      { t: 'À vérifier sur place', c: IND, l: [...x.elimInconnu.map(t => 'Critère à confirmer : ' + t), a.wc == null ? 'Nombre de WC' : '', a.mitoyen == null ? 'Mitoyenneté' : ''].filter(Boolean).slice(0, 4) },
+      { t: 'Nos notes', c: IND, l: [it.note ? 'Pour cette visite : ' + it.note : '', ...notes] },
+    ];
+    // rendu d'une colonne ; draw=false pour mesurer
+    const column = (secs, x0, y0, w, k, draw) => {
+      let yy = y0; const fs = 8.4 * k, lh = 3.55 * k;
+      secs.forEach(S => { const L = S.l.filter(Boolean); if (!L.length) return;
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(9.2 * k); const tl = wrap(S.t, w); if (draw) { doc.setTextColor(...S.c); doc.text(tl, x0, yy); } yy += tl.length * 3.9 * k + .6;
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(fs); doc.setTextColor(...INK);
+        L.forEach(t => { const ww = wrap(t, w - 4); if (draw) { if (S.box) { doc.setDrawColor(...GR); doc.rect(x0 + .2, yy - 2.5 * k, 2.4 * k, 2.4 * k); } else doc.text('•', x0 + .6, yy); doc.text(ww, x0 + 3.6, yy); } yy += ww.length * lh + .7 * k; });
+        yy += 2.2 * k; });
+      return yy;
+    };
+    const draw = () => {
+      doc.addPage(); band(`${it.heure ? it.heure.replace(':', 'h') + ' · ' : ''}Visite ${i + 1} · ${it.id}`, lieu(a));
+      let yy = 25; doc.setFont('helvetica', 'bold'); doc.setFontSize(10.5); doc.setTextColor(...INK); txt((wrap(a.titre || lieu(a), W - 2 * M)[0] || ''), M, yy); yy += 3;
+      const top = yy; let rx = M, ph = 0;
+      if (im) { const bw = 66, bh = Math.min(46, bw * im.h / im.w); doc.addImage(im.d, 'JPEG', M, yy, bw, bh); rx = M + bw + 5; ph = bh; }
+      let ry = top + 5; const rw = W - M - rx;
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.setTextColor(...IND); txt(peur(prixActuel(a)), rx, ry);
+      doc.setFontSize(8.5); doc.setFont('helvetica', 'normal'); doc.setTextColor(...GR); txt(`score ${x.score}/100 · ${x.m2 ? nf.format(x.m2).replace(/\u202f/g, ' ') + ' €/m²' : ''}`, rx + 42, ry);
+      ry += 5;
+      if (lk[0]) { doc.setTextColor(...IND); doc.setFontSize(8.5); lk.slice(0, 3).forEach((l, j) => { doc.textWithLink(PT(`> Voir l'annonce ${l.site}${l.agence ? ' (' + l.agence + ')' : ''} · ${peur(l.prix)}`), rx, ry, { url: l.url }); ry += 3.9; }); ry += .8; }
+      const kv = (kk, v) => { doc.setFont('helvetica', 'normal'); doc.setFontSize(7.6); doc.setTextColor(...GR); txt(kk, rx, ry); doc.setTextColor(...INK); doc.setFont('helvetica', 'bold'); doc.setFontSize(8.8); const l = wrap(v, rw).slice(0, 2); doc.text(l, rx, ry + 3.6); ry += 3.6 + l.length * 3.7 + 1; };
+      kv('Adresse du rendez-vous', it.adresse || 'à confirmer avec l\'agence');
+      kv('Contact', [ct.agence, ct.agent, ct.tel, ct.email].filter(Boolean).join(' · ') || 'non renseigné');
+      yy = Math.max(ry, top + ph) + 3;
+      const grid = [['Surface', a.surface ? String(a.surface).replace('.', ',') + ' m²' : '?'], ['Terrain', a.terrain ? nf.format(a.terrain).replace(/\u202f/g, ' ') + ' m²' : '?'], ['Pièces / ch.', `${a.pieces ?? '?'} / ${a.chambres ?? '?'}${a.espacePlus ? ' +1' : ''}`], ['SdB / SdE / WC', `${a.sdb ?? '?'} / ${a.sde ?? '?'} / ${a.wc ?? '?'}`], ['Piscine', yes(a.piscine)], ['Clim', yes(a.clim)],
+        ['Garage / places', `${yes(a.garage)} / ${a.places ?? '?'}`], ['DPE · année', `${a.dpe || '?'} · ${a.annee || '?'}`], ['Plain-pied', yes(a.plainpied)], ['Mitoyenneté', a.mitoyen === false ? 'non' : a.mitoyen === true ? 'oui' : a.mitoyen || '?'], ['Travaux', a.travaux || '?'], ['Taxe foncière', a.taxe ? peur(a.taxe) : '?']];
+      const cw = (W - 2 * M) / 6;
+      grid.forEach(([kk, v], j) => { const cx = M + (j % 6) * cw, cy = yy + Math.floor(j / 6) * 9.5; doc.setFillColor(247, 245, 240); doc.roundedRect(cx + .4, cy, cw - .8, 8.8, 1.2, 1.2, 'F'); doc.setFont('helvetica', 'normal'); doc.setFontSize(6.6); doc.setTextColor(...GR); txt(kk, cx + 2, cy + 3.3); doc.setFont('helvetica', 'bold'); doc.setFontSize(8.4); doc.setTextColor(...INK); txt(wrap(v, cw - 3)[0], cx + 2, cy + 7.2); });
+      yy += 2 * 9.5 + 4;
+      const colW = (W - 2 * M - 6) / 2;
+      const pick = cc => [cc ? leftS.map(S => Object.assign({}, S, { l: S.l.filter(Boolean).slice(0, cc) })) : leftS, cc ? rightS.map(S => Object.assign({}, S, { l: S.l.filter(Boolean).slice(0, S.box ? cc + 2 : cc) })) : rightS];
+      const fits = (kk, cc) => { const [Ls, Rs] = pick(cc); return Math.max(column(Ls, M, yy, colW, kk, false), column(Rs, M + colW + 6, yy, colW, kk, false)) <= H - 12; };
+      let k = 1, cut = 0, ok = false;
+      for (const kk of [1, .94, .88, .82, .77, .72, .68]) { if (fits(kk, 0)) { k = kk; ok = true; break; } }
+      if (!ok) { k = .68; for (const cc of [6, 5, 4, 3, 2]) { if (fits(k, cc)) { cut = cc; ok = true; break; } } if (!ok) cut = 2; }
+      const [Ls, Rs] = pick(cut);
+      column(Ls, M, yy, colW, k, true); column(Rs, M + colW + 6, yy, colW, k, true);
+    };
+    draw();
   }
   const n = doc.getNumberOfPages();
-  for (let p = 1; p <= n; p++) { doc.setPage(p); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(...GR); txt(`${c.titre || 'Carnet de visites'} · page ${p}/${n}`, W / 2, H - 7, { align: 'center' }); }
+  for (let p = 1; p <= n; p++) { doc.setPage(p); doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(...GR); txt(`${c.titre || 'Carnet de visites'} · page ${p}/${n}`, W / 2, H - 5.5, { align: 'center' }); if (p > 1) txt('Bruit : classement sonore et cartes de bruit de l\'État (DDTM 30), PEB Nîmes-Garons · Inondation : Géorisques (BRGM / État)', W / 2, H - 2.5, { align: 'center' }); }
   const name = ('Carnet de visites ' + (c.date || '')).trim().replace(/[^A-Za-z0-9À-ÿ _.-]/g, '') + '.pdf';
   const blob = doc.output('blob'); const file = new File([blob], name, { type: 'application/pdf' });
   return { file, url: URL.createObjectURL(blob), pages: n, title: c.titre || 'Carnet de visites' };
@@ -1211,6 +1273,86 @@ async function majApply(d) {
   logj('a appliqué la mise à jour ' + (d.id || ''));
   return n;
 }
+
+/* ================================================================ environnement : bruit et inondation */
+let FMAP = null;
+const envKey = l => l ? l.lat.toFixed(4) + ',' + l.lon.toFixed(4) : '';
+function inseeOf(a) { const c = REF.communes.find(c => c.c === a.commune); return c && c.insee || null; }
+function bruitOf(a) { const l = an(a).loc; if (!l || !window.ENV) return null; try { return ENV.bruit(l.lat, l.lon, l.prec, l.r); } catch (e) { return null; } }
+function inondCached(a) { const l = an(a).loc, e = (DB.envs || {})[a.id]; return l && e && e.key === envKey(l) && e.inond && (Date.now() - (e.t || 0) < 30 * 864e5) ? e.inond : null; }
+async function inondOf(a) {
+  const c = inondCached(a); if (c) return c; const l = an(a).loc; if (!l) return null;
+  const r = await ENV.inondation(l.lat, l.lon, inseeOf(a), l.prec);
+  try { await STORE.set('envs/' + a.id, { key: envKey(l), t: Date.now(), inond: r }); } catch (e) { }
+  return r;
+}
+async function envFor(a) { try { await ENV.load(); } catch (e) { } const b = bruitOf(a); let f = null; try { f = await Promise.race([inondOf(a), new Promise((_, ko) => setTimeout(() => ko(new Error('délai')), 12000))]); } catch (e) { f = inondCached(a); } return { bruit: b, inond: f }; }
+const srcHtml = L => `<p class="src">Sources : ${L.map(s => `<a href="${esc(s.u)}" target="_blank" rel="noopener">${esc(s.t)}</a>`).join(' · ')}</p>`;
+function bruitHtml(b, a) {
+  if (!b) return '<p class="small muted" style="margin:0">Bien non localisé : indique le quartier ou l\'adresse exacte.</p>';
+  const cls = b.incertain ? 'warn' : ['good', 'warn', 'bad'][b.niv];
+  const precTxt = b.approx ? `<p class="warnbox small" style="margin:8px 0">Position approximative (${PREC[b.prec] || b.prec}) : l'analyse est indicative. Saisis l'adresse exacte pour une conclusion fiable.</p>` : '';
+  return `<div class="verdict ${cls}"><div><b>${esc(b.verdict)}</b><div class="small">${esc(b.pourquoi.join(' · ') || 'Aucune infrastructure classée bruyante à proximité immédiate.')}</div></div></div>${precTxt}
+  <div class="zl" style="margin-top:8px">
+    <div><span>Carte de bruit de l'État (Lden, jour-soir-nuit)</span><b>${b.lden != null ? b.lden + (b.lden >= 75 ? '+' : '–' + (b.lden + 5)) + ' dB(A)' : 'moins de 55 dB(A) ou hors carte'}</b></div>
+    <div><span>Carte de bruit (Ln, nuit)</span><b>${b.ln != null ? b.ln + (b.ln >= 70 ? '+' : '–' + (b.ln + 5)) + ' dB(A)' : 'moins de 50 dB(A) ou hors carte'}</b></div>
+    <div><span>Plan d'exposition au bruit (aérodrome Nîmes-Garons)</span><b>${b.peb ? 'zone ' + b.peb : 'hors zone'}</b></div>
+    ${['autoroute', 'nationale', 'fer'].map(k => `<div><span>${ENV.FAM_L[k]} la plus proche</span><b>${b.majeures[k] ? esc(b.majeures[k].nom) + ' · ' + km(b.majeures[k].d) : 'à plus de 1,5 km'}</b></div>`).join('')}
+  </div>
+  ${b.voies.length ? `<h3 class="small" style="margin:12px 0 4px">Voies classées bruyantes à proximité</h3><div class="tablebox"><table class="tbl small"><thead><tr><th>Voie</th><th>Type</th><th>Catégorie</th><th>Distance</th><th>Secteur affecté</th></tr></thead><tbody>${b.voies.map(v => `<tr><td>${esc(v.nom)}</td><td>${esc(ENV.FAM_L[v.fam])}</td><td class="num">${v.cat && v.cat <= 5 ? v.cat : '—'}</td><td class="num">${km(v.d)}</td><td>${v.cat && v.cat <= 5 ? (v.d <= v.larg ? '<b style="color:var(--bad)">dedans</b>' : 'non') + ` <span class="muted">(${v.larg} m)</span>` : '—'}</td></tr>`).join('')}</tbody></table></div>` : ''}
+  <p class="small muted" style="margin:8px 0 0">Catégories du classement sonore : 1 (la plus bruyante, secteur de 300 m de part et d'autre) à 5 (10 m). Dans un secteur affecté, une isolation acoustique renforcée est exigée pour les constructions neuves.</p>
+  ${srcHtml(b.src)}`;
+}
+function inondHtml(f) {
+  if (!f) return '<p class="small muted" style="margin:0">Chargement des données Géorisques…</p>';
+  const cls = ['good', 'warn', 'bad'][f.niv];
+  return `<div class="verdict ${cls}"><div><b>${esc(f.verdict)}</b><div class="small">${f.catnat10.length ? `${f.catnat10.length} arrêté(s) de catastrophe naturelle « inondations » dans la commune depuis 10 ans` : 'Aucun arrêté de catastrophe naturelle « inondations » dans la commune depuis 10 ans'} · ${f.catnatTot} depuis 1982.</div></div></div>
+  ${f.approx ? `<p class="warnbox small" style="margin:8px 0">Position approximative : le statut « à cet endroit » est indicatif. Saisis l'adresse exacte pour une conclusion fiable.</p>` : ''}
+  <div class="zl" style="margin-top:8px">
+    <div><span>Inondation à cet endroit</span><b>${esc((f.inondation && f.inondation.adresse) || 'inconnu')}</b></div>
+    <div><span>Inondation dans la commune</span><b>${esc((f.inondation && f.inondation.commune) || 'inconnu')}</b></div>
+    <div><span>Remontée de nappe à cet endroit</span><b>${esc((f.nappe && f.nappe.adresse) || 'inconnu')}</b></div>
+    <div><span>Retrait-gonflement des argiles</span><b>${esc((f.argile && f.argile.adresse) || 'inconnu')}</b></div>
+    <div><span>Plan de prévention (PPRi)</span><b>${f.ppr.length ? f.ppr.map(p => esc(p.nom) + (p.revision ? ' (en révision)' : '')).join(', ') : 'aucun'}</b></div>
+    <div><span>Atlas des zones inondables</span><b>${f.azi.length ? f.azi.map(esc).join(', ') : 'aucun'}</b></div>
+  </div>
+  ${f.catnat10.length ? `<h3 class="small" style="margin:12px 0 4px">Inondations reconnues (CatNat) depuis 10 ans dans la commune</h3><div class="zl">${f.catnat10.map(e => `<div><span>${esc(e.lib)}</span><b>${esc(e.deb)}${e.fin && e.fin !== e.deb ? ' → ' + esc(e.fin) : ''}</b></div>`).join('')}</div>` : ''}
+  ${f.secheresse10 ? `<p class="small" style="margin:8px 0 0">Également ${f.secheresse10} arrêté(s) « sécheresse » (retrait-gonflement des argiles) depuis 10 ans.</p>` : ''}
+  <p class="small muted" style="margin:8px 0 0">Les arrêtés CatNat portent sur la commune entière : ils montrent les épisodes reconnus, pas forcément la rue. Le zonage précis du PPRi figure dans l'état des risques (ERP) que le vendeur doit fournir.</p>
+  ${f.url ? `<p class="small" style="margin:6px 0 0"><a href="${esc(f.url)}" target="_blank" rel="noopener">Ouvrir le rapport Géorisques à cet endroit</a> (vérifié le ${dfmt(f.t)})</p>` : ''}
+  ${srcHtml(f.src)}`;
+}
+const km = d => d >= 1000 ? String(Math.round(d / 100) / 10).replace('.', ',') + ' km' : d + ' m';
+function fillEnv(a) {
+  const x = an(a), l = x.loc, bx = $('#env-bruit'), fx = $('#env-inond'); if (!bx) return;
+  if (!l) { bx.innerHTML = fx.innerHTML = '<p class="small muted" style="margin:0">Bien non localisé : indique le quartier ou l\'adresse exacte.</p>'; return; }
+  ENV.load().then(() => { const b = bruitOf(a); const el = $('#env-bruit'); if (el) el.innerHTML = bruitHtml(b, a); drawNoise(l); }).catch(() => { const el = $('#env-bruit'); if (el) el.innerHTML = '<p class="errbox">Données de bruit indisponibles. Recharge la page.</p>'; });
+  const c = inondCached(a); if (c) fx.innerHTML = inondHtml(c);
+  else inondOf(a).then(f => { const el = $('#env-inond'); if (el) el.innerHTML = inondHtml(f); }).catch(() => { const el = $('#env-inond'); if (el) el.innerHTML = '<p class="errbox">Géorisques ne répond pas pour le moment. Réessaie plus tard.</p>'; });
+}
+const CATC = { 1: '#8E1B1B', 2: '#C2412E', 3: '#E07A1F', 4: '#D9B526', 5: '#9AA0A6' };
+function drawNoise(l) {
+  if (!FMAP || !ENV.load) return;
+  ENV.load().then(d => { if (!FMAP) return; const g = L.layerGroup();
+    d.features.forEach(f => { const p = f.properties, b = f.bb; if (p.k !== 'cs' || !p.cat || p.cat > 5) return; if (b[2] < l.lon - .03 || b[0] > l.lon + .03 || b[3] < l.lat - .02 || b[1] > l.lat + .02) return;
+      const lines = f.geometry.type === 'LineString' ? [f.geometry.coordinates] : f.geometry.coordinates;
+      lines.forEach(li => g.addLayer(L.polyline(li.map(c => [c[1], c[0]]), { color: CATC[p.cat], weight: p.cat <= 2 ? 5 : 3, opacity: .85 }).bindTooltip(`${esc(p.nom || 'voie ferrée')} · catégorie ${p.cat}`))); });
+    g.addTo(FMAP); });
+}
+/* visites issues des carnets */
+function carnetVisits(id) {
+  return carnetsList().flatMap(c => items(c).filter(i => i.id === id).map(i => ({ date: c.date || '', heure: i.heure || '', cid: c.cid, titre: c.titre || 'Carnet' })));
+}
+const today = () => new Date().toISOString().slice(0, 10);
+function visitState(a) {
+  const man = Object.values(DB.visites[a.id] || {}).map(v => ({ date: v.date || '', heure: '', man: true }));
+  const cv = carnetVisits(a.id), all = [...man, ...cv].filter(v => v.date);
+  const past = all.filter(v => v.date <= today()).sort((p, q) => (q.date + q.heure).localeCompare(p.date + p.heure));
+  const fut = all.filter(v => v.date > today()).sort((p, q) => (p.date + p.heure).localeCompare(q.date + q.heure));
+  return { visited: past.length > 0, last: past[0] || null, next: fut[0] || null, all };
+}
+const vdt = v => new Date(v.date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) + (v.heure ? ' à ' + v.heure.replace(':', 'h') : '');
+function visitChip(a) { const s = visitState(a); if (s.last) return `<span class="chip ok" title="Visité">Visité le ${esc(vdt(s.last))}</span>`; if (s.next) return `<span class="chip q" title="Visite prévue">Visite le ${esc(vdt(s.next))}</span>`; return ''; }
 
 /* ================================================================ démarrage */
 async function loadRef() {
