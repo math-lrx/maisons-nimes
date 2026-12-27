@@ -20,7 +20,7 @@ const avatar = (k, n) => `<span class="avatar ${avCls(k)}" aria-hidden="true">${
 
 /* ================================================================ état */
 let REF = null, STORE = null, ME = LS.get('mn-me', null), HASH = LS.get('mn-hash', null);
-const DB = { annonces: {}, photos: {}, marks: {}, notes: {}, visites: {}, users: {}, carnets: {}, majs: {}, envs: {} };
+const DB = { annonces: {}, photos: {}, marks: {}, notes: {}, visites: {}, users: {}, carnets: {}, majs: {}, envs: {}, avisiter: {}, prio: {} };
 const AN = {};                 // analyses en cache
 let SEL = new Set(LS.get('mn-sel', []));
 const saveSel = () => LS.set('mn-sel', [...SEL]);
@@ -49,7 +49,7 @@ function subscribe() {
   subscribe.done = true;
   let first = true;
   const rerender = () => { if (first) return; clearTimeout(subscribe.tm); subscribe.tm = setTimeout(() => route(true), 60); };
-  ['annonces', 'photos', 'marks', 'notes', 'visites', 'users', 'carnets', 'majs'].forEach(k => STORE.on(k, v => { DB[k] = v || {}; if (k === 'annonces' || k === 'users') for (const id in AN) delete AN[id]; rerender(); }));
+  ['annonces', 'photos', 'marks', 'notes', 'visites', 'users', 'carnets', 'majs', 'avisiter', 'prio'].forEach(k => STORE.on(k, v => { DB[k] = v || {}; if (k === 'annonces' || k === 'users') for (const id in AN) delete AN[id]; rerender(); }));
   STORE.on('envs', v => { DB.envs = v || {}; });
   setTimeout(() => { first = false; route(); }, 50);
   STORE.update('users/' + ME.key, { n: ME.name, t: Date.now() });
@@ -78,7 +78,7 @@ const scoreCls = s => s >= 65 ? 'p-good' : s >= 50 ? 'p-warn' : 'p-bad';
 function logj(txt, id) { STORE.push('journal', { by: ME.name, k: ME.key, t: Date.now(), txt, id: id || null }); }
 
 /* ================================================================ routage */
-const VIEWS = { carte: vCarte, classement: vClassement, annonces: vListe, fiche: vFiche, secteurs: vSecteurs, carnet: vCarnet, synthese: vSynthese, ajouter: vAjout, reglages: vReglages, menu: vMenu };
+const VIEWS = { carte: vCarte, classement: vClassement, annonces: vListe, fiche: vFiche, secteurs: vSecteurs, avisiter: vAVisiter, carnet: vCarnet, synthese: vSynthese, ajouter: vAjout, reglages: vReglages, menu: vMenu };
 const SCR = (() => { try { return JSON.parse(sessionStorage.getItem('mn-scr')) || {}; } catch (e) { return {}; } })();
 const saveScr = () => { try { sessionStorage.setItem('mn-scr', JSON.stringify(SCR)); } catch (e) { } };
 function restoreScroll(y) { const go = () => window.scrollTo(0, y); go(); requestAnimationFrame(go); setTimeout(go, 120); setTimeout(go, 450); setTimeout(go, 900); }
@@ -90,6 +90,7 @@ function route(keep) {
   const [v, arg] = (location.hash.slice(1) || 'annonces').split('/');
   const view = VIEWS[v] ? v : 'annonces';
   $$('.nav a').forEach(a => a.setAttribute('aria-current', a.dataset.v === view || (view === 'fiche' && a.dataset.v === 'annonces') || (['synthese', 'ajouter', 'reglages'].includes(view) && a.dataset.v === 'menu') ? 'page' : 'false'));
+  document.body.classList.toggle('duo', isDuo());
   $('#who').innerHTML = avatar(ME.key, ME.name) + `<span class="nm">${esc(ME.name)}</span>`;
   const y = window.scrollY, same = CUR === location.hash;
   if (keep && (view === 'ajouter' || view === 'reglages')) return;               // ne pas effacer un ajout ou une mise à jour en cours
@@ -100,7 +101,7 @@ function route(keep) {
   CUR = location.hash;
   VIEWS[view](decodeURIComponent(arg || ''));
   if (keep && same) window.scrollTo(0, y);
-  else if (!keep) { const sy = SCR[location.hash]; if (sy && ['annonces', 'classement', 'synthese', 'secteurs', 'carnet'].includes(view)) restoreScroll(sy); else window.scrollTo(0, 0); }
+  else if (!keep) { const sy = SCR[location.hash]; if (sy && ['annonces', 'classement', 'synthese', 'secteurs', 'carnet', 'avisiter'].includes(view)) restoreScroll(sy); else window.scrollTo(0, 0); }
 }
 window.addEventListener('hashchange', () => route());
 document.addEventListener('focusout', () => setTimeout(() => { const ae = document.activeElement; if (route.pending && !(ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))) { route.pending = false; route(true); } }, 400));
@@ -172,6 +173,9 @@ function passes(a, f) {
   if (st === 'desaccord' && !((mk === 'fav' && mo === 'rej') || (mk === 'rej' && mo === 'fav'))) return false;
   if (st === 'rejetes' && !(mk === 'rej' || mo === 'rej')) return false;
   if (st === 'atrier' && mk) return false;
+  if (st === 'avmoi' && !avis(a.id, ME.key)) return false;
+  if (st === 'avdeux' && !(avis(a.id, 'mathieu') && avis(a.id, 'julia'))) return false;
+  if (st === 'avun' && !(avis(a.id, 'mathieu') || avis(a.id, 'julia'))) return false;
   if (f.q) { const q = E.norm(f.q); const hay = E.norm([a.id, a.titre, lieu(a), a.agence, a.agent, a.description, a.adresse, a.quartierTexte].join(' ')); if (!q.split(' ').every(w => hay.includes(w))) return false; }
   if (f.communes.length && !f.communes.includes(a.commune)) return false;
   if (f.verdicts.length && !f.verdicts.includes(s ? s.verdict : 'Non localisé')) return false;
@@ -209,7 +213,7 @@ function sorted(arr) { const [, fn] = SORTS[F.sort] || SORTS.score; return arr.s
 
 /* ================================================================ composants */
 function marksHtml(id) {
-  return usersList().filter(u => markOf(id, u.k)).map(u => { const s = markOf(id, u.k); return `<span class="mk ${s}" title="${esc(u.n)} : ${s === 'fav' ? 'favori' : 'rejeté'}">${avatar(u.k, u.n)}${s === 'fav' ? '★' : '✕'}</span>`; }).join('');
+  return avisBadges(id) + usersList().filter(u => markOf(id, u.k)).map(u => { const s = markOf(id, u.k); return `<span class="mk ${s}" title="${esc(u.n)} : ${s === 'fav' ? 'favori' : 'rejeté'}">${avatar(u.k, u.n)}${s === 'fav' ? '★' : '✕'}</span>`; }).join('');
 }
 function linksHtml(a, small) {
   const L = liens(a); if (!L.length) return '<span class="small muted">Aucun lien</span>';
@@ -261,7 +265,7 @@ function vListe() {
   <div class="page-h"><div><div class="eyebrow">Notre sélection</div><h1>Les annonces</h1></div><a class="btn ochre" href="#ajouter">+ Ajouter une annonce</a></div>
   <div class="toolbar">
     <input class="inp search" id="q" type="search" placeholder="Rechercher : identifiant, quartier, agence, mot du texte…" value="${esc(F.q)}">
-    <select class="inp" id="statut" style="width:auto">${[['actifs', 'Actives (sans mes rejets)'], ['tous', 'Toutes'], ['mesfav', 'Mes favoris'], ['autrefav', `Favoris de ${other() === 'julia' ? 'Julia' : 'Mathieu'}`], ['communs', 'Favoris communs'], ['desaccord', 'À discuter (désaccords)'], ['atrier', 'À trier'], ['rejetes', 'Rejetées'], ['retirees', 'Retirées des sites (vendues ?)']].map(([v, l]) => `<option value="${v}" ${F.statut === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <select class="inp" id="statut" style="width:auto">${[['actifs', 'Actives (sans mes rejets)'], ['tous', 'Toutes'], ['mesfav', 'Mes favoris'], ['autrefav', `Favoris de ${other() === 'julia' ? 'Julia' : 'Mathieu'}`], ['communs', 'Favoris communs'], ['desaccord', 'À discuter (désaccords)'], ['atrier', 'À trier'], ...(isDuo() ? [['avmoi', 'Mes biens à visiter'], ['avdeux', 'À visiter pour nous deux'], ['avun', 'À visiter (l\'un de nous)']] : []), ['rejetes', 'Rejetées'], ['retirees', 'Retirées des sites (vendues ?)']].map(([v, l]) => `<option value="${v}" ${F.statut === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
     <select class="inp" id="sort" style="width:auto" aria-label="Trier par">${Object.entries(SORTS).map(([k, [l]]) => `<option value="${k}" ${F.sort === k ? 'selected' : ''}>Tri : ${l}</option>`).join('')}</select>
     <button class="btn" id="dir" title="Inverser l'ordre">${F.dir < 0 ? '↓ décroissant' : '↑ croissant'}</button>
     <button class="btn ${nfilt ? 'primary' : ''}" id="tgf" aria-expanded="${showF}">Filtres${nfilt ? ' (' + nfilt + ')' : ''}</button>
@@ -443,7 +447,8 @@ function vFiche(id) {
     ${a.description ? `<div class="card pad"><div class="sec-h"><h2>Texte de l'annonce</h2></div><details><summary class="small" style="cursor:pointer;font-weight:700">Afficher le texte lu</summary><p style="white-space:pre-wrap;font-size:13.5px">${esc(a.description)}</p></details></div>` : ''}
   </div><div class="col">
     <div class="card pad"><div class="sec-h"><h2>Notre avis</h2></div>
-      <div class="statusbar"><button class="stbtn fav" data-st="fav" aria-pressed="${myM === 'fav'}">★ Favori</button><button class="stbtn rej" data-st="rej" aria-pressed="${myM === 'rej'}">✕ Rejeter</button></div>
+      <div class="statusbar"><button class="stbtn fav" data-st="fav" aria-pressed="${myM === 'fav'}">★ Favori</button><button class="stbtn rej" data-st="rej" aria-pressed="${myM === 'rej'}">✕ Rejeter</button>${isDuo() ? `<button class="stbtn vis" id="avbtn" aria-pressed="${avis(id, ME.key)}">⚑ À visiter${avis(id, ME.key) ? ' · n° ' + rankOf(id, ME.key) : ''}</button>` : ''}</div>
+      ${isDuo() && DUO_K.some(k => avis(id, k)) ? `<div class="mk-row small">${DUO_K.map(k => `<span>${avatar(k, DUO_N[k])} ${DUO_N[k]} : <b>${avis(id, k) ? 'à visiter, priorité n° ' + rankOf(id, k) : 'pas à visiter'}</b></span>`).join('')} <a href="#avisiter">Voir les priorités</a></div>` : ''}
       <div class="mk-row small">${usersList().map(u => { const m = markOf(id, u.k); return `<span>${avatar(u.k, u.n)} ${esc(u.n)} : <b>${m === 'fav' ? 'favori' : m === 'rej' ? 'rejeté' : 'pas d\'avis'}</b></span>`; }).join('')}</div>
     </div>
     <div class="card pad"><div class="sec-h"><h2>Secteur et sécurité</h2></div>
@@ -451,7 +456,7 @@ function vFiche(id) {
       <div class="minimap" id="minimap" style="margin-top:10px"></div>
       ${s.nimes ? `<h3 class="small" style="margin:12px 0 4px">Zones de ta carte sécuritaire (moins de 1,5 km)</h3><div class="zl">${s.zones.filter(z => z.d <= 1500).slice(0, 7).map(z => `<div><span><span class="legend-dot" style="background:${LVC[z.lv]}"></span>${esc(z.n)}${z.qpv ? ' <span class="small muted">(QPV)</span>' : ''}</span><span class="num">${esc(z.lv.toLowerCase())} ${String(z.ix).replace('.', ',')} · ${z.d === 0 ? 'dedans' : z.d + ' m'}</span></div>`).join('') || '<div>Aucune zone.</div>'}</div>
       <h3 class="small" style="margin:12px 0 4px">Avis de Jo (secteurs proches)</h3><div class="zl">${s.jo.map(j => `<div><span><span class="legend-dot" style="background:${JOC[j.av]}"></span>${esc(j.n)}</span><span>${esc(j.av)} · ${j.d} m</span></div>`).join('')}</div>
-      ${s.my ? `<p class="small" style="margin:8px 0 0">Notre secteur My Maps : <b>${esc(s.my.n)}</b> (${esc(s.my.v.toLowerCase())}, ${s.my.d} m).</p>` : ''}` : `<p class="small" style="margin:10px 0 0">${esc(s.quartier || '')} : ${x.commune && x.commune.del != null ? `délinquance enregistrée ${String(x.commune.del).replace('.', ',')} faits / 1 000 hab. (moyenne 48,4).` : 'pas de donnée de délinquance.'} ${x.commune && x.commune.gare ? `Gare de Nîmes à ~${x.commune.gare} min en voiture.` : ''}</p>`}
+      ${s.my ? `<p class="small" style="margin:8px 0 0">Notre secteur My Maps : <b>${esc(s.my.n)}</b> (${esc(s.my.v.toLowerCase())}, ${s.my.d} m).</p>` : ''}` : `<p class="small" style="margin:10px 0 0">${esc(s.quartier || '')} : ${E.delInfo(x.commune) ? `délinquance enregistrée ${esc(E.delInfo(x.commune).txt)}.` : 'pas de donnée de délinquance.'} ${x.commune && x.commune.gare ? `Gare de Nîmes à ~${x.commune.gare} min en voiture.` : ''}</p>`}
       ${s.bou ? `<p class="small" style="margin:8px 0 0">Boussole : domicile « ${esc(s.bou.n)} » à ${s.bou.d} m · meilleure combinaison ${esc(s.bou.best)} · score ${s.bou.score}.</p>` : ''}` : `<p class="warnbox">Bien non localisé : indique le quartier (Corriger) ou l'adresse exacte ci-dessous.</p>`}
     </div>
     <div class="card pad"><div class="sec-h"><h2>Bruit</h2><span class="small muted">données de l'État</span></div><div id="env-bruit"><p class="small muted" style="margin:0">Analyse en cours…</p></div></div>
@@ -491,7 +496,8 @@ function bindFiche(a, x) {
   $('#fsel').onchange = e => { e.target.checked ? SEL.add(id) : SEL.delete(id); saveSel(); route(true); };
   $('[data-pdf1]').onclick = () => printSel([id], 'detail');
   $('#tomap').onclick = () => { setTimeout(() => { const m = MAP.mk && MAP.mk[id]; if (m) { MAP.map.setView(m.getLatLng(), 15); m.openPopup(); } }, 400); };
-  $$('[data-st]').forEach(b => b.onclick = async () => { const cur = markOf(id, ME.key), v = cur === b.dataset.st ? '' : b.dataset.st; await STORE.set(`marks/${id}/${ME.key}`, v ? { s: v, t: Date.now() } : null); toast(v === 'fav' ? 'Ajouté à tes favoris' : v === 'rej' ? 'Rejeté (reste consultable)' : 'Avis retiré'); });
+  if ($('#avbtn')) $('#avbtn').onclick = () => toggleAvis(id);
+  $$('[data-st]').forEach(b => b.onclick = async () => { const cur = markOf(id, ME.key), v = cur === b.dataset.st ? '' : b.dataset.st; await STORE.set(`marks/${id}/${ME.key}`, v ? { s: v, t: Date.now() } : null); if (v === 'rej' && isDuo() && avis(id, ME.key)) await toggleAvis(id, false); toast(v === 'fav' ? 'Ajouté à tes favoris' : v === 'rej' ? 'Rejeté (reste consultable)' : 'Avis retiré'); });
   $('#edit').onclick = () => { $('#f-edit').hidden = !$('#f-edit').hidden; };
   $('#f-edit').onsubmit = async e => {
     e.preventDefault(); const up = {}, champs = Object.assign({}, a.champs || {});
@@ -844,13 +850,14 @@ function vReglages() {
   };
   $$('[data-th]').forEach(b => b.onclick = () => { LS.set('mn-theme', b.dataset.th); applyTheme(); vReglages(); });
   $('#logout').onclick = () => { if (!confirm('Oublier le code familial sur cet appareil ?')) return; LS.del('mn-hash'); LS.del('mn-me'); location.reload(); };
-  $('#exp').onclick = () => { const data = { app: 'maisons-nimes', exporte: new Date().toISOString(), par: ME.name, annonces: DB.annonces, photos: DB.photos, marks: DB.marks, notes: DB.notes, visites: DB.visites }; const b = new Blob([JSON.stringify(data)], { type: 'application/json' }); const u = URL.createObjectURL(b); const l = document.createElement('a'); l.href = u; l.download = 'maisons-nimes-' + new Date().toISOString().slice(0, 10) + '.json'; document.body.appendChild(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(u), 2000); };
+  $('#exp').onclick = () => { const data = { app: 'maisons-nimes', exporte: new Date().toISOString(), par: ME.name, annonces: DB.annonces, photos: DB.photos, marks: DB.marks, notes: DB.notes, visites: DB.visites, avisiter: DB.avisiter, prio: DB.prio }; const b = new Blob([JSON.stringify(data)], { type: 'application/json' }); const u = URL.createObjectURL(b); const l = document.createElement('a'); l.href = u; l.download = 'maisons-nimes-' + new Date().toISOString().slice(0, 10) + '.json'; document.body.appendChild(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(u), 2000); };
   $('#imp').onchange = async e => {
     const f = e.target.files[0]; if (!f) return; let d; try { d = JSON.parse(await f.text()); } catch (er) { toast('Fichier illisible'); return; }
     const A = d.annonces || {}; let n = 0, m = 0;
     for (const [id, a] of Object.entries(A)) { if (!DB.annonces[id]) { await STORE.set('annonces/' + id, a); n++; } else { const up = {}; for (const k in a) if (DB.annonces[id][k] == null && a[k] != null) up[k] = a[k]; if (Object.keys(up).length) { await STORE.update('annonces/' + id, up); m++; } } }
     for (const [id, p] of Object.entries(d.photos || {})) if (!DB.photos[id]) await STORE.set('photos/' + id, p);
-    for (const k of ['marks', 'notes', 'visites']) for (const [id, v] of Object.entries(d[k] || {})) for (const [s, x] of Object.entries(v || {})) if (!((DB[k][id] || {})[s])) await STORE.set(`${k}/${id}/${s}`, x);
+    for (const [k2, v2] of Object.entries(d.prio || {})) if (!(DB.prio || {})[k2]) await STORE.set('prio/' + k2, v2);
+    for (const k of ['marks', 'notes', 'visites', 'avisiter']) for (const [id, v] of Object.entries(d[k] || {})) for (const [s, x] of Object.entries(v || {})) if (!((DB[k][id] || {})[s])) await STORE.set(`${k}/${id}/${s}`, x);
     logj(`a importé ${n} annonces`); toast(`${n} annonces ajoutées, ${m} complétées`);
   };
 }
@@ -1027,7 +1034,7 @@ function secCard(z) {
     <div class="sc-h"><div><b>${esc(z.n)}</b><small>${z.type === 'q' ? 'Quartier de Nîmes' : 'Commune'}</small></div><span class="pill ${VCLS[s.verdict] || 'p-neu'}">${esc(s.verdict)}</span></div>
     ${s.raisons.length ? `<p class="small" style="margin:6px 0 8px">${esc(s.raisons.join(' · '))}</p>` : ''}
     <div class="sfacts">
-      ${s.nimes ? fact('Quartier prioritaire le plus proche', s.qpv ? (s.qpv.d === 0 ? 'dedans : ' : km(s.qpv.d) + ' · ') + esc(s.qpv.n) : '—', qpvCls) : fact('Délinquance (faits / 1 000 hab.)', z.del != null ? String(z.del).replace('.', ',') + ' <small>(moy. 48,4)</small>' : 'non connue', z.del != null ? (z.del > 60 ? 'bad' : z.del > 45 ? 'warn' : 'good') : '')}
+      ${s.nimes ? fact('Quartier prioritaire le plus proche', s.qpv ? (s.qpv.d === 0 ? 'dedans : ' : km(s.qpv.d) + ' · ') + esc(s.qpv.n) : '—', qpvCls) : fact('Délinquance (faits / 1 000 hab.)', E.delInfo(z.com) ? E.delInfo(z.com).court : 'non connue', E.delInfo(z.com) ? E.delInfo(z.com).cls : '')}
       ${s.nimes ? fact('Zone la plus sévère à moins de 800 m', sev ? esc(sev.n) + ' · ' + esc(sev.lv.toLowerCase()) + ' ' + String(sev.ix).replace('.', ',') : 'aucune', sev ? (sev.ix >= 5 ? 'bad' : sev.ix >= 3 ? 'warn' : 'good') : 'good') : ''}
       ${jo && s.nimes ? fact('Avis de Jo le plus proche', esc(jo.av) + ' · ' + esc(jo.n) + ' <small>(' + km(jo.d) + ')</small>', (E.AVIS_RANK[jo.av] || 0) >= 2 ? 'good' : (E.AVIS_RANK[jo.av] || 0) <= -1 ? 'bad' : 'warn') : ''}
       ${s.my ? fact('Notre secteur My Maps', esc(s.my.n) + ' · ' + esc(s.my.v.toLowerCase()), s.my.v === 'Favorable' ? 'good' : s.my.v === 'Vigilance renforcée' ? 'bad' : 'warn') : ''}
@@ -1354,11 +1361,165 @@ function visitState(a) {
 const vdt = v => new Date(v.date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) + (v.heure ? ' à ' + v.heure.replace(':', 'h') : '');
 function visitChip(a) { const s = visitState(a); if (s.last) return `<span class="chip ok" title="Visité">Visité le ${esc(vdt(s.last))}</span>`; if (s.next) return `<span class="chip q" title="Visite prévue">Visite le ${esc(vdt(s.next))}</span>`; return ''; }
 
+/* ================================================================ à visiter : priorités de Mathieu et Julia */
+const DUO_K = ['mathieu', 'julia'], DUO_N = { mathieu: 'Mathieu', julia: 'Julia' };
+const isDuo = () => !!ME && DUO_K.includes(ME.key);
+const avis = (id, k) => !!((DB.avisiter || {})[id] || {})[k];
+function avisList(k) { return Object.keys(DB.avisiter || {}).filter(id => avis(id, k) && DB.annonces[id]); }
+// ordre de priorité d'une personne : ordre enregistré, puis les biens marqués depuis (du plus ancien au plus récent)
+function prioOf(k) {
+  const marked = avisList(k), saved = (((DB.prio || {})[k] || {}).ids || []).filter(id => marked.includes(id));
+  const rest = marked.filter(id => !saved.includes(id)).sort((p, q) => (DB.avisiter[p][k].t || 0) - (DB.avisiter[q][k].t || 0));
+  return saved.concat(rest);
+}
+const rankOf = (id, k) => { const i = prioOf(k).indexOf(id); return i < 0 ? null : i + 1; };
+async function savePrio(ids) { await STORE.set('prio/' + ME.key, { ids, t: Date.now() }); }
+async function toggleAvis(id, on) {
+  if (!isDuo()) return;
+  const v = on == null ? !avis(id, ME.key) : on;
+  await STORE.set(`avisiter/${id}/${ME.key}`, v ? { t: Date.now() } : null);
+  if (v) { const o = prioOf(ME.key); if (!o.includes(id)) o.push(id); await savePrio(o); }
+  else await savePrio(prioOf(ME.key).filter(x => x !== id));
+  toast(v ? `Ajouté à tes biens à visiter (n° ${rankOf(id, ME.key) || prioOf(ME.key).length})` : 'Retiré de tes biens à visiter');
+}
+function avisBadges(id) {
+  if (!isDuo()) return '';
+  return DUO_K.filter(k => avis(id, k)).map(k => `<span class="mk vis" title="${DUO_N[k]} : à visiter, priorité n° ${rankOf(id, k)}">${avatar(k, DUO_N[k])}n°${rankOf(id, k)}</span>`).join('');
+}
+// comparaison : rang commun = moyenne des rangs ; un bien absent d'une liste y prend le rang « après le dernier »
+function duoCompare() {
+  const M = prioOf('mathieu'), J = prioOf('julia'), ids = [...new Set(M.concat(J))];
+  const rows = ids.map(id => {
+    const m = M.indexOf(id) + 1 || null, j = J.indexOf(id) + 1 || null;
+    const mm = m || M.length + 1, jj = j || J.length + 1;
+    return { id, a: ann(id), m, j, moy: (mm + jj) / 2, ecart: m && j ? Math.abs(m - j) : null, best: Math.min(mm, jj) };
+  }).filter(r => r.a);
+  rows.sort((p, q) => p.moy - q.moy || p.best - q.best || an(q.a).score - an(p.a).score);
+  rows.forEach((r, i) => { r.rc = i + 1; r.etat = r.m && r.j ? (r.ecart <= 1 ? 'ok' : r.ecart >= 3 ? 'ko' : 'mid') : 'seul'; });
+  return { M, J, rows };
+}
+const ETAT = { ok: ['Accord', 'good'], mid: ['Proche', 'warn'], ko: ['À discuter', 'bad'], seul: ['Une seule liste', 'neu'] };
+let AVT = LS.get('mn-avt', 'moi');
+function vAVisiter() {
+  if (!isDuo()) { $('#app').innerHTML = `<div class="wrap" style="max-width:640px"><div class="page-h"><div><div class="eyebrow">Priorités</div><h1>À visiter</h1></div></div><div class="card pad empty">Cette page sert à Mathieu et Julia pour classer les biens qu'ils veulent visiter. Les autres utilisateurs n'y ont pas accès.</div></div>`; return; }
+  const me = ME.key, ot = other(), mine = prioOf(me), cmp = duoCompare();
+  const tabs = `<div class="segm" role="tablist">${[['moi', 'Mon ordre de priorité'], ['comp', `Comparer avec ${DUO_N[ot]}`]].map(([k, l]) => `<button role="tab" aria-selected="${AVT === k}" data-avt="${k}">${l}</button>`).join('')}</div>`;
+  let body = '';
+  if (AVT === 'moi') {
+    const sugg = prioOf(ot).filter(id => !mine.includes(id));
+    const avail = list().filter(a => a.statut !== 'retiree' && !mine.includes(a.id) && markOf(a.id, me) !== 'rej').sort((p, q) => (markOf(q.id, me) === 'fav') - (markOf(p.id, me) === 'fav') || an(q).score - an(p).score);
+    body = `<p class="muted" style="margin-top:0">Glisse les biens par la poignée <b>⠿</b> (ou utilise les flèches) : le n° 1 est celui que tu veux visiter en premier. ${DUO_N[ot]} classe les siens de son côté ; l'onglet « Comparer » confronte les deux ordres.</p>
+    <ol class="plist" id="plist">${mine.map((id, i) => prow(id, i, mine.length)).join('') || '<li class="card pad empty" style="list-style:none">Aucun bien à visiter pour l\'instant. Ajoute-en depuis une fiche (bouton « À visiter ») ou ci-dessous.</li>'}</ol>
+    <div class="card pad row" style="margin-top:12px"><select class="inp" id="av-add" style="flex:1 1 260px"><option value="">Ajouter un bien à ma liste…</option>${avail.map(a => `<option value="${esc(a.id)}">${markOf(a.id, me) === 'fav' ? '★ ' : ''}${esc(a.id)} · ${esc(lieu(a))} · ${eur(prixActuel(a))} · score ${an(a).score}</option>`).join('')}</select><button class="btn primary" id="av-addb">Ajouter</button></div>
+    ${sugg.length ? `<div class="card pad" style="margin-top:12px"><div class="sec-h"><h2>À visiter pour ${DUO_N[ot]}, pas encore dans ta liste</h2></div><div class="avsugg">${sugg.map(id => { const a = ann(id); return `<div class="srow">${photoHtml(id, 'pth')}<div style="flex:1;min-width:0"><a href="#fiche/${encodeURIComponent(id)}"><b>${esc(id)}</b></a> <span class="small muted">${esc(lieu(a))} · ${eur(prixActuel(a))}</span><div class="small">${DUO_N[ot]} : n° ${rankOf(id, ot)}</div></div><button class="btn sm" data-avadd="${esc(id)}">Ajouter à ma liste</button></div>`; }).join('')}</div></div>` : ''}`;
+  } else {
+    const { M, J, rows } = cmp, both = rows.filter(r => r.m && r.j);
+    const n = k => rows.filter(r => r.etat === k).length;
+    const rho = both.length >= 3 ? spearman(both) : null;
+    body = !rows.length ? '<div class="card pad empty">Aucun bien à visiter pour l\'instant.</div>' : `
+    <div class="kpis small-k">
+      <div class="kpi"><b>${M.length} · ${J.length}</b><span>biens à visiter Mathieu · Julia</span></div>
+      <div class="kpi"><b>${both.length}</b><span>dans les deux listes</span></div>
+      <div class="kpi"><b style="color:var(--good)">${n('ok')}</b><span>en accord (écart ≤ 1 rang)</span></div>
+      <div class="kpi"><b style="color:var(--bad)">${n('ko') + n('seul')}</b><span>à discuter (écart ≥ 3 ou une seule liste)</span></div>
+      ${rho != null ? `<div class="kpi"><b>${Math.round((rho + 1) * 50)} %</b><span>concordance des ordres communs</span></div>` : ''}
+    </div>
+    <div class="two cmpw">
+      <div class="card pad"><div class="sec-h"><h2>Les deux ordres côte à côte</h2></div>${slopeSvg(cmp)}<p class="small muted" style="margin:6px 0 0">Chaque ligne relie le rang d'un bien chez Mathieu (à gauche) et chez Julia (à droite). Ligne plate : même priorité. Ligne très inclinée : à discuter. Touche un bien pour ouvrir sa fiche.</p></div>
+      <div class="card pad"><div class="sec-h"><h2>Ordre commun proposé</h2></div>
+        <div class="tblw"><table class="tbl cmp"><thead><tr><th>#</th><th>Bien</th><th class="num">Mathieu</th><th class="num">Julia</th><th>Lecture</th></tr></thead><tbody>
+        ${rows.map(r => `<tr data-href="#fiche/${encodeURIComponent(r.id)}"><td class="num"><b>${r.rc}</b></td><td><b>${esc(r.id)}</b><div class="small muted">${esc(lieu(r.a))} · ${eur(prixActuel(r.a))}</div></td><td class="num">${r.m ? 'n° ' + r.m : '<span class="muted">—</span>'}</td><td class="num">${r.j ? 'n° ' + r.j : '<span class="muted">—</span>'}</td><td><span class="pill p-${ETAT[r.etat][1]}">${ETAT[r.etat][0]}${r.ecart != null && r.ecart > 0 ? ' · écart ' + r.ecart : ''}</span>${!r.m || !r.j ? `<div class="small muted">absent chez ${!r.m ? 'Mathieu' : 'Julia'}</div>` : ''}</td></tr>`).join('')}
+        </tbody></table></div>
+        <p class="small muted" style="margin:8px 0">Ordre commun = moyenne des deux rangs. Un bien absent d'une liste y compte comme placé juste après le dernier.</p>
+        <div class="row"><label class="small">Préparer un carnet avec les</label><select class="inp" id="cmp-n" style="width:auto">${[3, 4, 5, 6, 8].filter(k => k <= rows.length || k === 3).map(k => `<option ${k === Math.min(4, rows.length) ? 'selected' : ''}>${Math.min(k, rows.length)}</option>`).join('')}</select><label class="small">premiers</label><button class="btn primary" id="cmp-carnet">Créer le carnet</button></div>
+      </div>
+    </div>`;
+  }
+  $('#app').innerHTML = `<div class="wrap"><div class="page-h"><div><div class="eyebrow">Biens à visiter · ${esc(ME.name)}</div><h1>Priorités</h1></div></div>${tabs}${body}</div>`;
+  $$('[data-avt]').forEach(b => b.onclick = () => { AVT = b.dataset.avt; LS.set('mn-avt', AVT); vAVisiter(); });
+  $$('tr[data-href]').forEach(tr => tr.onclick = () => { location.hash = tr.dataset.href; });
+  $$('[data-slope]').forEach(g => g.onclick = () => { location.hash = '#fiche/' + encodeURIComponent(g.dataset.slope); });
+  if (AVT === 'moi') bindPrio(mine);
+  else { const b = $('#cmp-carnet'); if (b) b.onclick = () => newCarnet(cmp.rows.slice(0, +$('#cmp-n').value).map(r => r.id)); }
+}
+function spearman(both) {
+  // rangs relatifs restreints aux biens communs
+  const byM = both.slice().sort((p, q) => p.m - q.m), byJ = both.slice().sort((p, q) => p.j - q.j), n = both.length;
+  let d2 = 0; both.forEach(r => { const d = byM.indexOf(r) - byJ.indexOf(r); d2 += d * d; });
+  return 1 - 6 * d2 / (n * (n * n - 1));
+}
+function prow(id, i, n) {
+  const a = ann(id), x = an(a), ot = other(), r = rankOf(id, ot);
+  return `<li class="prow card" data-id="${esc(id)}"><span class="handle" title="Glisser pour changer la priorité" aria-hidden="true">⠿</span><b class="rk">${i + 1}</b>
+    <a class="pth-a" href="#fiche/${encodeURIComponent(id)}">${photoHtml(id, 'pth')}</a>
+    <div class="pinfo"><a href="#fiche/${encodeURIComponent(id)}" style="color:inherit;text-decoration:none"><b>${esc(id)}</b> · ${esc(lieu(a))}</a>
+      <div class="small"><b>${eur(prixActuel(a))}</b> · ${a.surface || '?'} m² · ${a.chambres ?? '?'} ch. · <span class="score ${scoreCls(x.score)}">${x.score}</span> ${verdictPill(a)}${markOf(id, ME.key) === 'fav' ? ' <span title="Favori">★</span>' : ''}</div>
+      <div class="small ${r ? '' : 'muted'}">${avatar(ot, DUO_N[ot])} ${DUO_N[ot]} : ${r ? `n° ${r}${r === i + 1 ? ' · même rang' : ''}` : 'pas dans sa liste'}</div></div>
+    <div class="pbtn"><button class="btn sm ghost" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Monter">↑</button><button class="btn sm ghost" data-down="${i}" ${i === n - 1 ? 'disabled' : ''} aria-label="Descendre">↓</button><button class="btn sm ghost" data-avdel="${esc(id)}" aria-label="Retirer de ma liste" title="Retirer de ma liste">✕</button></div></li>`;
+}
+function bindPrio(mine) {
+  const mv = async (i, j) => { const o = mine.slice(); const [x] = o.splice(i, 1); o.splice(j, 0, x); await savePrio(o); };
+  $$('[data-up]').forEach(b => b.onclick = () => mv(+b.dataset.up, +b.dataset.up - 1));
+  $$('[data-down]').forEach(b => b.onclick = () => mv(+b.dataset.down, +b.dataset.down + 1));
+  $$('[data-avdel]').forEach(b => b.onclick = () => toggleAvis(b.dataset.avdel, false));
+  $$('[data-avadd]').forEach(b => b.onclick = () => toggleAvis(b.dataset.avadd, true));
+  const ab = $('#av-addb'); if (ab) ab.onclick = () => { const v = $('#av-add').value; if (v) toggleAvis(v, true); };
+  // glisser-déposer (souris et tactile) par la poignée
+  const ol = $('#plist'); if (!ol) return;
+  let drag = null;
+  ol.addEventListener('pointerdown', e => {
+    const h = e.target.closest('.handle'); if (!h) return; e.preventDefault();
+    drag = h.closest('.prow'); drag.classList.add('drag');
+    const move = ev => {
+      if (!drag) return; ev.preventDefault();
+      const el = document.elementFromPoint(ev.clientX, ev.clientY), over = el && el.closest('.prow');
+      if (over && over !== drag && over.parentNode === ol) { const r = over.getBoundingClientRect(); ol.insertBefore(drag, ev.clientY < r.top + r.height / 2 ? over : over.nextSibling); }
+      if (ev.clientY < 70) window.scrollBy(0, -12); else if (ev.clientY > innerHeight - 90) window.scrollBy(0, 12);
+    };
+    const up = async () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      if (!drag) return; drag.classList.remove('drag'); drag = null;
+      const o = $$('#plist .prow').map(li => li.dataset.id);
+      if (JSON.stringify(o) !== JSON.stringify(mine)) { await savePrio(o); toast('Ordre enregistré'); }
+    };
+    window.addEventListener('pointermove', move, { passive: false }); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+  });
+}
+function slopeSvg({ M, J, rows }) {
+  const n = Math.max(M.length, J.length, 1), H = 34 * n + 30, W = 400, xl = 118, xr = W - 118, y = r => 26 + (r - 1) * 34;
+  const col = { ok: 'var(--good)', mid: 'var(--warn)', ko: 'var(--bad)', seul: 'var(--muted)' };
+  const lab = id => id;
+  let g = '';
+  rows.forEach(r => {
+    const c = col[r.etat], t = `${r.id} (${lieu(r.a)}, ${eur(prixActuel(r.a))}) · Mathieu ${r.m ? 'n° ' + r.m : '—'} · Julia ${r.j ? 'n° ' + r.j : '—'}`;
+    g += `<g class="sl" data-slope="${esc(r.id)}" tabindex="0"><title>${esc(t)}</title>`;
+    if (r.m && r.j) g += `<line x1="${xl}" y1="${y(r.m)}" x2="${xr}" y2="${y(r.j)}" stroke="${c}" stroke-width="${r.etat === 'ok' ? 3 : 2.2}" stroke-linecap="round" opacity=".85"/>`;
+    if (r.m) g += `<circle cx="${xl}" cy="${y(r.m)}" r="6" fill="${c}"/><text x="${xl - 12}" y="${y(r.m) + 4}" text-anchor="end">${r.m}. ${esc(lab(r.id, r.a))}</text>`;
+    if (r.j) g += `<circle cx="${xr}" cy="${y(r.j)}" r="6" fill="${c}"/><text x="${xr + 12}" y="${y(r.j) + 4}">${r.j}. ${esc(lab(r.id, r.a))}</text>`;
+    g += '</g>';
+  });
+  return `<svg class="slope" viewBox="0 0 ${W} ${H}" role="img" aria-label="Comparaison des ordres de priorité"><text x="${xl}" y="12" text-anchor="middle" class="hd">Mathieu</text><text x="${xr}" y="12" text-anchor="middle" class="hd">Julia</text>${g}</svg>`;
+}
+
+
 /* ================================================================ démarrage */
+/* Secteurs ajoutés après l'installation (données publiques) : ajoutés à la volée, sans réécrire la référence stockée dans la base. */
+const REF_ADD = {
+  communes: [{ c: 'POUL', n: 'Poulx', insee: '30206', cp: '30320', lat: 43.9107, lon: 4.4245, del: 12.6, delRef: 36.3, delAn: 2025, delSrc: 'SSMSI', gare: 20, suivie: true }],
+  // temps de trajet : OSRM (OpenStreetMap) calé sur les relevés Google de la Boussole pour Marguerittes, Courbessac et Rodilhan
+  anchors: [["Poulx", 43.9107, 4.4245, {"cam_LS": [18, 25], "cpm_LS": [18, 26], "kmh_LS": [10.8], "kms_LS": [11.4], "cam_ST": [26, 38], "cpm_ST": [25, 43], "kmh_ST": [13.0], "kms_ST": [13.5], "cam_SV": [23, 31], "cpm_SV": [26, 35], "kmh_SV": [12.2], "kms_SV": [12.1], "kmh_IFSI": [19.8], "kms_IFSI": [20.5], "r_am": [30, 39], "r_pm": [26, 37], "r_kmam": [25.8], "r_kmpm": [22.4], "rb_am": [85.5], "rb_pm": [85.3], "rb_km": [20.8]}]]
+};
+function patchRef(R) {
+  R.communes = R.communes || [];
+  for (const c of REF_ADD.communes) if (!R.communes.some(x => x.c === c.c)) { const i = R.communes.findIndex(x => !x.lat); R.communes.splice(i < 0 ? R.communes.length : i, 0, c); }
+  if (R.est && R.est.anchors) for (const a of REF_ADD.anchors) if (!R.est.anchors.some(x => x[0] === a[0])) R.est.anchors.push(a);
+  if (E.analyse._est) E.analyse._est = null;
+}
 async function loadRef() {
   let r = await STORE.get('ref');
   if (typeof r === 'string') { try { REF = JSON.parse(r); } catch (e) { REF = null; } }
   if (!REF && STORE.demo) { try { REF = await fetch('data/ref.json').then(x => x.ok ? x.json() : null); } catch (e) { } }
+  if (REF) patchRef(REF);
   return !!REF;
 }
 async function afterStore() {

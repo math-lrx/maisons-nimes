@@ -236,6 +236,14 @@ const CSI = { LS: [14, 26], ST: [10, 16], SV: [12, 22] };   // école → IFSI e
 
 /* ------------------------------------------------------------------ analyse */
 const AVIS_RANK = { 'Très bien': 3, 'Bien': 2, 'Correct': 1, 'Mitigé': 0, 'Méfiance': -1, 'À éviter': -2, 'Fortement déconseillé': -3 };
+// délinquance d'une commune : référence nationale propre à la source (48,4 pour les chiffres d'origine)
+function delInfo(com) {
+  if (!com || com.del == null) return null;
+  const ref = com.delRef || 48.4, f = v => String(v).replace('.', ',');
+  return { r: com.del / ref, ref, cls: com.del / ref > 1.25 ? 'bad' : com.del / ref > .93 ? 'warn' : 'good',
+    txt: `${f(com.del)} faits / 1 000 hab.${com.delAn ? ' en ' + com.delAn : ''} (moyenne française ${f(ref)}${com.delSrc ? ', ' + com.delSrc : ''})`,
+    court: `${f(com.del)} <small>(moy. ${f(ref)}${com.delAn ? ', ' + com.delAn : ''})</small>` };
+}
 function secLabel(i) { return i >= 8 ? 'Critique' : i >= 6 ? 'Très élevé' : i >= 5 ? 'Élevé' : i >= 3 ? 'Vigilance' : 'Calme'; }
 
 function analyse(a, ref) {
@@ -285,8 +293,9 @@ function analyse(a, ref) {
     // verdict de secteur
     let verdict = 'À voir sur place', raisons = [];
     if (!nimes) {
-      verdict = com && com.del != null ? (com.del <= 48.4 ? 'Favorable' : com.del >= 90 ? 'Vigilance renforcée' : 'À voir sur place') : 'Non évalué';
-      if (com && com.del != null) raisons.push(`${com.n} : ${String(com.del).replace('.', ',')} faits / 1 000 hab. (moyenne française 48,4)`);
+      const di = delInfo(com);
+      verdict = di ? (di.r <= 1 ? 'Favorable' : di.r >= 90 / 48.4 ? 'Vigilance renforcée' : 'À voir sur place') : 'Non évalué';
+      if (di) raisons.push(`${com.n} : ${di.txt}`);
     } else {
       const joWorst = joNear.filter(j => j.d <= 600).sort((x, y) => AVIS_RANK[x.av] - AVIS_RANK[y.av])[0];
       const joBest = joNear.filter(j => j.d <= 900).sort((x, y) => AVIS_RANK[y.av] - AVIS_RANK[x.av])[0];
@@ -367,6 +376,6 @@ function similar(a, b) {
   return !!(sOk && tOk && (pOk || (a.chambres && a.chambres === b.chambres)));
 }
 
-const ENG = { norm, strip, gdist, polyDist, platform, cleanUrl, parse, loadBan, searchAddr, parseGPS, locate, analyse, makeId, similar, secLabel, AVIS_RANK };
+const ENG = { norm, strip, gdist, polyDist, platform, cleanUrl, parse, loadBan, searchAddr, parseGPS, locate, analyse, makeId, similar, secLabel, delInfo, AVIS_RANK };
 if (typeof module !== 'undefined' && module.exports) module.exports = ENG; else root.ENG = ENG;
 })(typeof window !== 'undefined' ? window : globalThis);
