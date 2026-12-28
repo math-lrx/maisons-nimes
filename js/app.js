@@ -1125,7 +1125,7 @@ function vCarnetEdit(cid) {
   $('#cn-sort').onclick = () => { c.items.sort((p, q) => (p.heure || '99:99').localeCompare(q.heure || '99:99')); save(true); };
   $('#cn-arch').onclick = () => { c.archive = !c.archive || null; save(true); toast(c.archive ? 'Carnet archivé' : 'Carnet désarchivé'); };
   $('#cn-delc').onclick = async () => { if (!confirm('Supprimer définitivement ce carnet de visites ? Les annonces ne sont pas touchées.')) return; await STORE.remove('carnets/' + cid); location.hash = '#carnet'; };
-  $('#cn-pdf').onclick = async () => { save(true); LASTPDF = { cid, busy: true }; $('#cn-out').textContent = 'Préparation du PDF (analyse bruit et inondation de chaque bien)…'; try { const r = await carnetPdf(c); LASTPDF = { cid, r }; showPdfOut($('#cn-out'), r); } catch (e) { console.warn(e); LASTPDF = null; $('#cn-out').innerHTML = '<span style="color:var(--bad)">Le PDF n\'a pas pu être créé : ' + esc(e.message) + '</span>'; } };
+  $('#cn-pdf').onclick = async () => { save(true); LASTPDF = { cid, busy: true }; $('#cn-out').textContent = 'Préparation du PDF (analyse bruit et inondation de chaque bien)…'; try { const r = await carnetPdf(c); LASTPDF = { cid, r }; const o = $('#cn-out'); showPdfOut(o, r); setTimeout(() => o.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50); } catch (e) { console.warn(e); LASTPDF = null; $('#cn-out').innerHTML = '<span style="color:var(--bad)">Le PDF n\'a pas pu être créé : ' + esc(e.message) + '</span>'; } };
   if (LASTPDF && LASTPDF.cid === cid) { if (LASTPDF.busy) $('#cn-out').textContent = 'Préparation du PDF…'; else showPdfOut($('#cn-out'), LASTPDF.r); }
   // analyses d'environnement en arrière-plan, pour affiner les questions suggérées
   const todo = c.items.map(it => ann(it.id)).filter(a => a && !WARM.has(a.id));
@@ -1138,9 +1138,14 @@ function contactOf(a) {
   return { agence: a.agence || l.agence || (l.label && !/^(Bien'ici|SeLoger|Leboncoin)$/.test(l.label) ? l.label : ''), agent: a.agent || l.agent || '', tel: a.tel || l.tel || '', email: a.email || l.email || '', adresse: l.adresse || '' };
 }
 function showPdfOut(out, r) {
-  const can = navigator.canShare && navigator.canShare({ files: [r.file] });
-  out.innerHTML = `<div class="row"><b style="color:var(--good)">✓ PDF prêt (${r.pages} pages)</b>${can ? '<button class="btn primary" id="pdf-share">Partager (WhatsApp, Messages…)</button>' : ''}<a class="btn" href="${r.url}" download="${esc(r.file.name)}">Télécharger</a><button class="btn" id="pdf-print">Imprimer</button></div>${can ? '' : '<p class="small muted" style="margin:6px 0 0">Sur ordinateur : télécharge le PDF puis glisse-le dans WhatsApp Web ou WhatsApp Desktop. Sur téléphone, le bouton « Partager » ouvre directement WhatsApp.</p>'}`;
-  if (can) $('#pdf-share').onclick = () => navigator.share({ files: [r.file], title: r.title }).catch(() => { });
+  let can = false; try { can = !!(navigator.canShare && navigator.canShare({ files: [r.file] })); } catch (e) { }
+  const ios = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const pwa = window.navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  out.innerHTML = `<div class="pdfout"><b style="color:var(--good)">✓ PDF prêt (${r.pages} pages)</b>
+    <div class="row">${can ? '<button class="btn primary" id="pdf-share">Partager (WhatsApp, Fichiers…)</button>' : ''}<a class="btn ${can ? '' : 'primary'}" id="pdf-open" href="${r.url}" target="_blank" rel="noopener">Ouvrir le PDF</a><a class="btn" href="${r.url}" download="${esc(r.file.name)}">Télécharger</a><button class="btn" id="pdf-print">Imprimer</button></div>
+    <p class="small muted" style="margin:6px 0 0">${ios ? (pwa && can ? 'Sur iPhone, depuis l\'app installée sur l\'écran d\'accueil, utilise « Partager » : WhatsApp, ou « Enregistrer dans Fichiers ».' : 'Sur iPhone : « Ouvrir le PDF » l\'affiche dans un nouvel onglet ; « Télécharger » le range dans l\'app Fichiers, dossier Téléchargements.' + (can ? ' « Partager » envoie directement vers WhatsApp.' : ''))
+      : can ? '« Partager » envoie directement le fichier vers WhatsApp ou une autre app.' : 'Sur ordinateur : télécharge le PDF puis glisse-le dans WhatsApp Web ou WhatsApp Desktop.'}</p></div>`;
+  if (can) $('#pdf-share').onclick = () => navigator.share({ files: [r.file], title: r.title }).catch(e => { if (e && e.name !== 'AbortError') toast('Partage impossible : utilise « Ouvrir le PDF » ou « Télécharger ».'); });
   $('#pdf-print').onclick = () => { const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'; f.src = r.url; document.body.appendChild(f); f.onload = () => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { window.open(r.url, '_blank'); } }; setTimeout(() => f.remove(), 60000); };
 }
 async function jspdf() { if (!window.jspdf) await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'); return window.jspdf.jsPDF; }
