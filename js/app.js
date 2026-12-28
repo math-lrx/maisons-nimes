@@ -20,7 +20,7 @@ const avatar = (k, n) => `<span class="avatar ${avCls(k)}" aria-hidden="true">${
 
 /* ================================================================ état */
 let REF = null, STORE = null, ME = LS.get('mn-me', null), HASH = LS.get('mn-hash', null);
-const DB = { annonces: {}, photos: {}, marks: {}, notes: {}, visites: {}, users: {}, carnets: {}, majs: {}, envs: {}, avisiter: {}, prio: {} };
+const DB = { annonces: {}, photos: {}, marks: {}, notes: {}, visites: {}, users: {}, carnets: {}, majs: {}, envs: {}, avisiter: {}, prio: {}, bilans: {}, prioVis: {} };
 const AN = {};                 // analyses en cache
 let SEL = new Set(LS.get('mn-sel', []));
 const saveSel = () => LS.set('mn-sel', [...SEL]);
@@ -49,7 +49,7 @@ function subscribe() {
   subscribe.done = true;
   let first = true;
   const rerender = () => { if (first) return; clearTimeout(subscribe.tm); subscribe.tm = setTimeout(() => route(true), 60); };
-  ['annonces', 'photos', 'marks', 'notes', 'visites', 'users', 'carnets', 'majs', 'avisiter', 'prio'].forEach(k => STORE.on(k, v => { DB[k] = v || {}; if (k === 'annonces' || k === 'users') for (const id in AN) delete AN[id]; rerender(); }));
+  ['annonces', 'photos', 'marks', 'notes', 'visites', 'users', 'carnets', 'majs', 'avisiter', 'prio', 'bilans', 'prioVis'].forEach(k => STORE.on(k, v => { DB[k] = v || {}; if (k === 'annonces' || k === 'users') for (const id in AN) delete AN[id]; rerender(); }));
   STORE.on('envs', v => { DB.envs = v || {}; });
   setTimeout(() => { first = false; route(); }, 50);
   STORE.update('users/' + ME.key, { n: ME.name, t: Date.now() });
@@ -78,7 +78,7 @@ const scoreCls = s => s >= 65 ? 'p-good' : s >= 50 ? 'p-warn' : 'p-bad';
 function logj(txt, id) { STORE.push('journal', { by: ME.name, k: ME.key, t: Date.now(), txt, id: id || null }); }
 
 /* ================================================================ routage */
-const VIEWS = { carte: vCarte, classement: vClassement, annonces: vListe, fiche: vFiche, secteurs: vSecteurs, avisiter: vAVisiter, carnet: vCarnet, synthese: vSynthese, ajouter: vAjout, reglages: vReglages, menu: vMenu };
+const VIEWS = { carte: vCarte, classement: vClassement, annonces: vListe, fiche: vFiche, secteurs: vSecteurs, avisiter: vAVisiter, bilan: vBilan, carnet: vCarnet, synthese: vSynthese, ajouter: vAjout, reglages: vReglages, menu: vMenu };
 const SCR = (() => { try { return JSON.parse(sessionStorage.getItem('mn-scr')) || {}; } catch (e) { return {}; } })();
 const saveScr = () => { try { sessionStorage.setItem('mn-scr', JSON.stringify(SCR)); } catch (e) { } };
 function restoreScroll(y) { const go = () => window.scrollTo(0, y); go(); requestAnimationFrame(go); setTimeout(go, 120); setTimeout(go, 450); setTimeout(go, 900); }
@@ -101,7 +101,7 @@ function route(keep) {
   CUR = location.hash;
   VIEWS[view](decodeURIComponent(arg || ''));
   if (keep && same) window.scrollTo(0, y);
-  else if (!keep) { const sy = SCR[location.hash]; if (sy && ['annonces', 'classement', 'synthese', 'secteurs', 'carnet', 'avisiter'].includes(view)) restoreScroll(sy); else window.scrollTo(0, 0); }
+  else if (!keep) { const sy = SCR[location.hash]; if (sy && ['annonces', 'classement', 'synthese', 'secteurs', 'carnet', 'avisiter', 'bilan'].includes(view) && !arg) restoreScroll(sy); else window.scrollTo(0, 0); }
 }
 window.addEventListener('hashchange', () => route());
 document.addEventListener('focusout', () => setTimeout(() => { const ae = document.activeElement; if (route.pending && !(ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))) { route.pending = false; route(true); } }, 400));
@@ -477,6 +477,7 @@ function vFiche(id) {
       <div class="zl"><div><span>Agence</span><b>${esc(a.agence || '—')}</b></div><div><span>Agent</span><b>${esc(a.agent || '—')}</b></div><div><span>Téléphone</span><b>${a.tel ? a.tel.split(' / ').map(t => `<a href="tel:${esc(t.replace(/\s/g, ''))}">${esc(t)}</a>`).join(' / ') : '—'}</b></div><div><span>E-mail</span><b>${a.email ? `<a href="mailto:${esc(a.email)}">${esc(a.email)}</a>` : '—'}</b></div><div><span>Référence</span><b>${esc(a.ref || '—')}</b></div></div>
       <form id="f-ct" class="editgrid" style="margin-top:10px" hidden>${[['agence', 'Agence'], ['agent', 'Agent'], ['tel', 'Téléphone'], ['email', 'E-mail'], ['ref', 'Référence']].map(([k, l]) => `<div class="fld"><label for="c-${k}">${l}</label><input class="inp" id="c-${k}" value="${esc(a[k] || '')}"></div>`).join('')}<div class="row" style="grid-column:1/-1"><button class="btn primary sm">Enregistrer</button></div></form></div>
     <div class="card pad"><div class="sec-h"><h2>Agences et agents</h2></div>${agencesHtml(a)}</div>
+    ${bilanFicheHtml(a)}
     <div class="card pad"><div class="sec-h"><h2>Visites</h2></div>
       ${carnetVisits(a.id).length ? `<div class="zl" style="margin-bottom:8px">${carnetVisits(a.id).sort((p, q) => (q.date + q.heure).localeCompare(p.date + p.heure)).map(v => `<div><span>${v.date <= today() ? 'Visité' : 'Visite prévue'} le ${esc(vdt(v))}</span><a href="#carnet/${esc(v.cid)}">${esc(v.titre)}</a></div>`).join('')}</div>` : ''}
       <div class="notes">${vis.map(([k, v]) => `<div class="note"><div class="h">${avatar(v.k, v.by)}<b>${esc(v.by)}</b> · visite du ${dfmt(v.date)}${v.k === ME.key ? ` <button class="btn sm ghost" data-delvis="${k}" style="margin-left:auto">Supprimer</button>` : ''}</div>${v.txt ? `<p>${esc(v.txt)}</p>` : ''}</div>`).join('') || (carnetVisits(a.id).length ? '' : '<p class="small muted" style="margin:0">Pas encore visité.</p>')}</div>
@@ -850,14 +851,14 @@ function vReglages() {
   };
   $$('[data-th]').forEach(b => b.onclick = () => { LS.set('mn-theme', b.dataset.th); applyTheme(); vReglages(); });
   $('#logout').onclick = () => { if (!confirm('Oublier le code familial sur cet appareil ?')) return; LS.del('mn-hash'); LS.del('mn-me'); location.reload(); };
-  $('#exp').onclick = () => { const data = { app: 'maisons-nimes', exporte: new Date().toISOString(), par: ME.name, annonces: DB.annonces, photos: DB.photos, marks: DB.marks, notes: DB.notes, visites: DB.visites, avisiter: DB.avisiter, prio: DB.prio }; const b = new Blob([JSON.stringify(data)], { type: 'application/json' }); const u = URL.createObjectURL(b); const l = document.createElement('a'); l.href = u; l.download = 'maisons-nimes-' + new Date().toISOString().slice(0, 10) + '.json'; document.body.appendChild(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(u), 2000); };
+  $('#exp').onclick = () => { const data = { app: 'maisons-nimes', exporte: new Date().toISOString(), par: ME.name, annonces: DB.annonces, photos: DB.photos, marks: DB.marks, notes: DB.notes, visites: DB.visites, avisiter: DB.avisiter, prio: DB.prio, bilans: DB.bilans, prioVis: DB.prioVis }; const b = new Blob([JSON.stringify(data)], { type: 'application/json' }); const u = URL.createObjectURL(b); const l = document.createElement('a'); l.href = u; l.download = 'maisons-nimes-' + new Date().toISOString().slice(0, 10) + '.json'; document.body.appendChild(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(u), 2000); };
   $('#imp').onchange = async e => {
     const f = e.target.files[0]; if (!f) return; let d; try { d = JSON.parse(await f.text()); } catch (er) { toast('Fichier illisible'); return; }
     const A = d.annonces || {}; let n = 0, m = 0;
     for (const [id, a] of Object.entries(A)) { if (!DB.annonces[id]) { await STORE.set('annonces/' + id, a); n++; } else { const up = {}; for (const k in a) if (DB.annonces[id][k] == null && a[k] != null) up[k] = a[k]; if (Object.keys(up).length) { await STORE.update('annonces/' + id, up); m++; } } }
     for (const [id, p] of Object.entries(d.photos || {})) if (!DB.photos[id]) await STORE.set('photos/' + id, p);
-    for (const [k2, v2] of Object.entries(d.prio || {})) if (!(DB.prio || {})[k2]) await STORE.set('prio/' + k2, v2);
-    for (const k of ['marks', 'notes', 'visites', 'avisiter']) for (const [id, v] of Object.entries(d[k] || {})) for (const [s, x] of Object.entries(v || {})) if (!((DB[k][id] || {})[s])) await STORE.set(`${k}/${id}/${s}`, x);
+    for (const pk of ['prio', 'prioVis']) for (const [k2, v2] of Object.entries(d[pk] || {})) if (!(DB[pk] || {})[k2]) await STORE.set(pk + '/' + k2, v2);
+    for (const k of ['marks', 'notes', 'visites', 'avisiter', 'bilans']) for (const [id, v] of Object.entries(d[k] || {})) for (const [s, x] of Object.entries(v || {})) if (!((DB[k][id] || {})[s])) await STORE.set(`${k}/${id}/${s}`, x);
     logj(`a importé ${n} annonces`); toast(`${n} annonces ajoutées, ${m} complétées`);
   };
 }
@@ -1244,7 +1245,7 @@ async function carnetPdf(c) {
 /* ================================================================ menu (mobile) */
 function vMenu() {
   $('#app').innerHTML = `<div class="wrap" style="max-width:560px"><div class="page-h"><div><div class="eyebrow">Maisons Nîmes</div><h1>Plus</h1></div></div>
-  <div class="grid">${[['#synthese', 'Synthèse', 'Favoris communs, désaccords, comparatif de la sélection'], ['#ajouter', 'Ajouter une annonce', 'Lien + capture PDF ou texte'], ['#reglages', 'Réglages', 'Profil, sauvegarde, mise à jour des annonces']].map(([h, t, d]) => `<a class="card pad menuitem" href="${h}"><b>${t}</b><span class="small muted">${d}</span></a>`).join('')}</div></div>`;
+  <div class="grid">${[['#secteurs', 'Secteurs', 'Communes et quartiers : sécurité, trajets, gare'], ['#synthese', 'Synthèse', 'Favoris communs, désaccords, comparatif de la sélection'], ['#ajouter', 'Ajouter une annonce', 'Lien + capture PDF ou texte'], ['#reglages', 'Réglages', 'Profil, sauvegarde, mise à jour des annonces']].map(([h, t, d]) => `<a class="card pad menuitem" href="${h}"><b>${t}</b><span class="small muted">${d}</span></a>`).join('')}</div></div>`;
 }
 
 /* ================================================================ mise à jour (fichier fourni) */
@@ -1361,19 +1362,39 @@ function visitState(a) {
 const vdt = v => new Date(v.date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) + (v.heure ? ' à ' + v.heure.replace(':', 'h') : '');
 function visitChip(a) { const s = visitState(a); if (s.last) return `<span class="chip ok" title="Visité">Visité le ${esc(vdt(s.last))}</span>`; if (s.next) return `<span class="chip q" title="Visite prévue">Visite le ${esc(vdt(s.next))}</span>`; return ''; }
 
-/* ================================================================ à visiter : priorités de Mathieu et Julia */
+/* ================================================================ classements personnels : « à visiter » (Mathieu et Julia) et « visités » (tous) */
 const DUO_K = ['mathieu', 'julia'], DUO_N = { mathieu: 'Mathieu', julia: 'Julia' };
 const isDuo = () => !!ME && DUO_K.includes(ME.key);
+const uName = k => DUO_N[k] || ((DB.users || {})[k] || {}).n || k;
 const avis = (id, k) => !!((DB.avisiter || {})[id] || {})[k];
 function avisList(k) { return Object.keys(DB.avisiter || {}).filter(id => avis(id, k) && DB.annonces[id]); }
-// ordre de priorité d'une personne : ordre enregistré, puis les biens marqués depuis (du plus ancien au plus récent)
-function prioOf(k) {
-  const marked = avisList(k), saved = (((DB.prio || {})[k] || {}).ids || []).filter(id => marked.includes(id));
-  const rest = marked.filter(id => !saved.includes(id)).sort((p, q) => (DB.avisiter[p][k].t || 0) - (DB.avisiter[q][k].t || 0));
-  return saved.concat(rest);
+// bilans de visite : bilans/<id>/<utilisateur> = { avis: 'coeur' | 'ecarte', impr, forts, faibles, t }
+const bil = (id, k) => ((DB.bilans || {})[id] || {})[k] || {};
+const bAvis = (id, k) => bil(id, k).avis || '';
+const bRempli = b => !!(b.avis || b.impr || b.forts || b.faibles);
+function visitedList() {
+  return list().filter(a => visitState(a).visited || Object.keys((DB.bilans || {})[a.id] || {}).length)
+    .sort((p, q) => { const lp = visitState(p).last, lq = visitState(q).last; return ((lq && lq.date + lq.heure) || '').localeCompare((lp && lp.date + lp.heure) || ''); });
 }
-const rankOf = (id, k) => { const i = prioOf(k).indexOf(id); return i < 0 ? null : i + 1; };
-async function savePrio(ids) { await STORE.set('prio/' + ME.key, { ids, t: Date.now() }); }
+const lastVisitKey = id => { const l = visitState(ann(id)).last; return l ? l.date + l.heure : ''; };
+// deux sortes de classement, même mécanique
+const PK = {
+  av: { db: 'prio', label: 'à visiter',
+    base: k => avisList(k).sort((p, q) => (DB.avisiter[p][k].t || 0) - (DB.avisiter[q][k].t || 0)),
+    remove: id => toggleAvis(id, false) },
+  vis: { db: 'prioVis', label: 'visités',
+    base: k => { const v = visitedList().map(a => a.id).filter(id => bAvis(id, k) !== 'ecarte');
+      return v.sort((p, q) => (bAvis(q, k) === 'coeur') - (bAvis(p, k) === 'coeur') || lastVisitKey(p).localeCompare(lastVisitKey(q))); },
+    remove: id => setBilan(id, 'avis', 'ecarte') }
+};
+// ordre de priorité : ordre enregistré, puis les biens ajoutés depuis
+function prioOf(k, kind = 'av') {
+  const base = PK[kind].base(k), saved = (((DB[PK[kind].db] || {})[k] || {}).ids || []).filter(id => base.includes(id));
+  return saved.concat(base.filter(id => !saved.includes(id)));
+}
+const rankOf = (id, k, kind = 'av') => { const i = prioOf(k, kind).indexOf(id); return i < 0 ? null : i + 1; };
+const hasPrio = (k, kind) => !!((DB[PK[kind].db] || {})[k]);
+async function savePrio(ids, kind = 'av') { await STORE.set(PK[kind].db + '/' + ME.key, { ids, t: Date.now() }); }
 async function toggleAvis(id, on) {
   if (!isDuo()) return;
   const v = on == null ? !avis(id, ME.key) : on;
@@ -1382,89 +1403,42 @@ async function toggleAvis(id, on) {
   else await savePrio(prioOf(ME.key).filter(x => x !== id));
   toast(v ? `Ajouté à tes biens à visiter (n° ${rankOf(id, ME.key) || prioOf(ME.key).length})` : 'Retiré de tes biens à visiter');
 }
-function avisBadges(id) {
-  if (!isDuo()) return '';
-  return DUO_K.filter(k => avis(id, k)).map(k => `<span class="mk vis" title="${DUO_N[k]} : à visiter, priorité n° ${rankOf(id, k)}">${avatar(k, DUO_N[k])}n°${rankOf(id, k)}</span>`).join('');
-}
-// comparaison : rang commun = moyenne des rangs ; un bien absent d'une liste y prend le rang « après le dernier »
-function duoCompare() {
-  const M = prioOf('mathieu'), J = prioOf('julia'), ids = [...new Set(M.concat(J))];
-  const rows = ids.map(id => {
-    const m = M.indexOf(id) + 1 || null, j = J.indexOf(id) + 1 || null;
-    const mm = m || M.length + 1, jj = j || J.length + 1;
-    return { id, a: ann(id), m, j, moy: (mm + jj) / 2, ecart: m && j ? Math.abs(m - j) : null, best: Math.min(mm, jj) };
-  }).filter(r => r.a);
-  rows.sort((p, q) => p.moy - q.moy || p.best - q.best || an(q.a).score - an(p.a).score);
-  rows.forEach((r, i) => { r.rc = i + 1; r.etat = r.m && r.j ? (r.ecart <= 1 ? 'ok' : r.ecart >= 3 ? 'ko' : 'mid') : 'seul'; });
-  return { M, J, rows };
-}
-const ETAT = { ok: ['Accord', 'good'], mid: ['Proche', 'warn'], ko: ['À discuter', 'bad'], seul: ['Une seule liste', 'neu'] };
-let AVT = LS.get('mn-avt', 'moi');
-function vAVisiter() {
-  if (!isDuo()) { $('#app').innerHTML = `<div class="wrap" style="max-width:640px"><div class="page-h"><div><div class="eyebrow">Priorités</div><h1>À visiter</h1></div></div><div class="card pad empty">Cette page sert à Mathieu et Julia pour classer les biens qu'ils veulent visiter. Les autres utilisateurs n'y ont pas accès.</div></div>`; return; }
-  const me = ME.key, ot = other(), mine = prioOf(me), cmp = duoCompare();
-  const tabs = `<div class="segm" role="tablist">${[['moi', 'Mon ordre de priorité'], ['comp', `Comparer avec ${DUO_N[ot]}`]].map(([k, l]) => `<button role="tab" aria-selected="${AVT === k}" data-avt="${k}">${l}</button>`).join('')}</div>`;
-  let body = '';
-  if (AVT === 'moi') {
-    const sugg = prioOf(ot).filter(id => !mine.includes(id));
-    const avail = list().filter(a => a.statut !== 'retiree' && !mine.includes(a.id) && markOf(a.id, me) !== 'rej').sort((p, q) => (markOf(q.id, me) === 'fav') - (markOf(p.id, me) === 'fav') || an(q).score - an(p).score);
-    body = `<p class="muted" style="margin-top:0">Glisse les biens par la poignée <b>⠿</b> (ou utilise les flèches) : le n° 1 est celui que tu veux visiter en premier. ${DUO_N[ot]} classe les siens de son côté ; l'onglet « Comparer » confronte les deux ordres.</p>
-    <ol class="plist" id="plist">${mine.map((id, i) => prow(id, i, mine.length)).join('') || '<li class="card pad empty" style="list-style:none">Aucun bien à visiter pour l\'instant. Ajoute-en depuis une fiche (bouton « À visiter ») ou ci-dessous.</li>'}</ol>
-    <div class="card pad row" style="margin-top:12px"><select class="inp" id="av-add" style="flex:1 1 260px"><option value="">Ajouter un bien à ma liste…</option>${avail.map(a => `<option value="${esc(a.id)}">${markOf(a.id, me) === 'fav' ? '★ ' : ''}${esc(a.id)} · ${esc(lieu(a))} · ${eur(prixActuel(a))} · score ${an(a).score}</option>`).join('')}</select><button class="btn primary" id="av-addb">Ajouter</button></div>
-    ${sugg.length ? `<div class="card pad" style="margin-top:12px"><div class="sec-h"><h2>À visiter pour ${DUO_N[ot]}, pas encore dans ta liste</h2></div><div class="avsugg">${sugg.map(id => { const a = ann(id); return `<div class="srow">${photoHtml(id, 'pth')}<div style="flex:1;min-width:0"><a href="#fiche/${encodeURIComponent(id)}"><b>${esc(id)}</b></a> <span class="small muted">${esc(lieu(a))} · ${eur(prixActuel(a))}</span><div class="small">${DUO_N[ot]} : n° ${rankOf(id, ot)}</div></div><button class="btn sm" data-avadd="${esc(id)}">Ajouter à ma liste</button></div>`; }).join('')}</div></div>` : ''}`;
-  } else {
-    const { M, J, rows } = cmp, both = rows.filter(r => r.m && r.j);
-    const n = k => rows.filter(r => r.etat === k).length;
-    const rho = both.length >= 3 ? spearman(both) : null;
-    body = !rows.length ? '<div class="card pad empty">Aucun bien à visiter pour l\'instant.</div>' : `
-    <div class="kpis small-k">
-      <div class="kpi"><b>${M.length} · ${J.length}</b><span>biens à visiter Mathieu · Julia</span></div>
-      <div class="kpi"><b>${both.length}</b><span>dans les deux listes</span></div>
-      <div class="kpi"><b style="color:var(--good)">${n('ok')}</b><span>en accord (écart ≤ 1 rang)</span></div>
-      <div class="kpi"><b style="color:var(--bad)">${n('ko') + n('seul')}</b><span>à discuter (écart ≥ 3 ou une seule liste)</span></div>
-      ${rho != null ? `<div class="kpi"><b>${Math.round((rho + 1) * 50)} %</b><span>concordance des ordres communs</span></div>` : ''}
-    </div>
-    <div class="two cmpw">
-      <div class="card pad"><div class="sec-h"><h2>Les deux ordres côte à côte</h2></div>${slopeSvg(cmp)}<p class="small muted" style="margin:6px 0 0">Chaque ligne relie le rang d'un bien chez Mathieu (à gauche) et chez Julia (à droite). Ligne plate : même priorité. Ligne très inclinée : à discuter. Touche un bien pour ouvrir sa fiche.</p></div>
-      <div class="card pad"><div class="sec-h"><h2>Ordre commun proposé</h2></div>
-        <div class="tblw"><table class="tbl cmp"><thead><tr><th>#</th><th>Bien</th><th class="num">Mathieu</th><th class="num">Julia</th><th>Lecture</th></tr></thead><tbody>
-        ${rows.map(r => `<tr data-href="#fiche/${encodeURIComponent(r.id)}"><td class="num"><b>${r.rc}</b></td><td><b>${esc(r.id)}</b><div class="small muted">${esc(lieu(r.a))} · ${eur(prixActuel(r.a))}</div></td><td class="num">${r.m ? 'n° ' + r.m : '<span class="muted">—</span>'}</td><td class="num">${r.j ? 'n° ' + r.j : '<span class="muted">—</span>'}</td><td><span class="pill p-${ETAT[r.etat][1]}">${ETAT[r.etat][0]}${r.ecart != null && r.ecart > 0 ? ' · écart ' + r.ecart : ''}</span>${!r.m || !r.j ? `<div class="small muted">absent chez ${!r.m ? 'Mathieu' : 'Julia'}</div>` : ''}</td></tr>`).join('')}
-        </tbody></table></div>
-        <p class="small muted" style="margin:8px 0">Ordre commun = moyenne des deux rangs. Un bien absent d'une liste y compte comme placé juste après le dernier.</p>
-        <div class="row"><label class="small">Préparer un carnet avec les</label><select class="inp" id="cmp-n" style="width:auto">${[3, 4, 5, 6, 8].filter(k => k <= rows.length || k === 3).map(k => `<option ${k === Math.min(4, rows.length) ? 'selected' : ''}>${Math.min(k, rows.length)}</option>`).join('')}</select><label class="small">premiers</label><button class="btn primary" id="cmp-carnet">Créer le carnet</button></div>
-      </div>
-    </div>`;
+async function setBilan(id, f, v) {
+  await STORE.set(`bilans/${id}/${ME.key}/${f}`, v || null);
+  await STORE.set(`bilans/${id}/${ME.key}/t`, Date.now());
+  if (f === 'avis') {
+    const o = prioOf(ME.key, 'vis').filter(x => x !== id);
+    if (v === 'coeur') { const i = o.findIndex(x => bAvis(x, ME.key) !== 'coeur'); o.splice(i < 0 ? o.length : i, 0, id); }
+    else if (v !== 'ecarte') o.push(id);
+    await savePrio(o, 'vis');
+    toast(v === 'coeur' ? 'Coup de cœur enregistré' : v === 'ecarte' ? 'Bien écarté de ton classement' : 'Avis retiré');
   }
-  $('#app').innerHTML = `<div class="wrap"><div class="page-h"><div><div class="eyebrow">Biens à visiter · ${esc(ME.name)}</div><h1>Priorités</h1></div></div>${tabs}${body}</div>`;
-  $$('[data-avt]').forEach(b => b.onclick = () => { AVT = b.dataset.avt; LS.set('mn-avt', AVT); vAVisiter(); });
-  $$('tr[data-href]').forEach(tr => tr.onclick = () => { location.hash = tr.dataset.href; });
-  $$('[data-slope]').forEach(g => g.onclick = () => { location.hash = '#fiche/' + encodeURIComponent(g.dataset.slope); });
-  if (AVT === 'moi') bindPrio(mine);
-  else { const b = $('#cmp-carnet'); if (b) b.onclick = () => newCarnet(cmp.rows.slice(0, +$('#cmp-n').value).map(r => r.id)); }
 }
-function spearman(both) {
-  // rangs relatifs restreints aux biens communs
-  const byM = both.slice().sort((p, q) => p.m - q.m), byJ = both.slice().sort((p, q) => p.j - q.j), n = both.length;
-  let d2 = 0; both.forEach(r => { const d = byM.indexOf(r) - byJ.indexOf(r); d2 += d * d; });
-  return 1 - 6 * d2 / (n * (n * n - 1));
+function avisBadges(id) {
+  let h = '';
+  if (isDuo()) h += DUO_K.filter(k => avis(id, k)).map(k => `<span class="mk vis" title="${DUO_N[k]} : à visiter, priorité n° ${rankOf(id, k)}">${avatar(k, DUO_N[k])}n°${rankOf(id, k)}</span>`).join('');
+  h += usersList().filter(u => bAvis(id, u.k)).map(u => { const c = bAvis(id, u.k) === 'coeur'; return `<span class="mk ${c ? 'coeur' : 'ecarte'}" title="${esc(u.n)} : ${c ? 'coup de cœur' : 'à écarter'} après visite">${avatar(u.k, u.n)}${c ? '♥' : '⊘'}</span>`; }).join('');
+  return h;
 }
-function prow(id, i, n) {
-  const a = ann(id), x = an(a), ot = other(), r = rankOf(id, ot);
+const thumb = (id, cls = 'pth') => `<a class="pth-a" href="#fiche/${encodeURIComponent(id)}" tabindex="-1">${photoHtml(id, cls)}</a>`;
+
+/* ---------- liste ordonnable (commune aux deux pages) */
+function prow(id, i, n, kind, cmpK) {
+  const a = ann(id), x = an(a), r = cmpK ? rankOf(id, cmpK, kind) : null, ba = bAvis(id, ME.key);
+  const otherLine = cmpK ? `<div class="small ${r ? '' : 'muted'}">${avatar(cmpK, uName(cmpK))} ${esc(uName(cmpK))} : ${r ? `n° ${r}${r === i + 1 ? ' · même rang' : ''}` : kind === 'vis' && bAvis(id, cmpK) === 'ecarte' ? 'écarté' : kind === 'vis' ? 'pas encore classé' : 'pas dans sa liste'}</div>` : '';
+  const vs = kind === 'vis' ? visitState(a).last : null;
   return `<li class="prow card" data-id="${esc(id)}"><span class="handle" title="Glisser pour changer la priorité" aria-hidden="true">⠿</span><b class="rk">${i + 1}</b>
-    <a class="pth-a" href="#fiche/${encodeURIComponent(id)}">${photoHtml(id, 'pth')}</a>
-    <div class="pinfo"><a href="#fiche/${encodeURIComponent(id)}" style="color:inherit;text-decoration:none"><b>${esc(id)}</b> · ${esc(lieu(a))}</a>
-      <div class="small"><b>${eur(prixActuel(a))}</b> · ${a.surface || '?'} m² · ${a.chambres ?? '?'} ch. · <span class="score ${scoreCls(x.score)}">${x.score}</span> ${verdictPill(a)}${markOf(id, ME.key) === 'fav' ? ' <span title="Favori">★</span>' : ''}</div>
-      <div class="small ${r ? '' : 'muted'}">${avatar(ot, DUO_N[ot])} ${DUO_N[ot]} : ${r ? `n° ${r}${r === i + 1 ? ' · même rang' : ''}` : 'pas dans sa liste'}</div></div>
-    <div class="pbtn"><button class="btn sm ghost" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Monter">↑</button><button class="btn sm ghost" data-down="${i}" ${i === n - 1 ? 'disabled' : ''} aria-label="Descendre">↓</button><button class="btn sm ghost" data-avdel="${esc(id)}" aria-label="Retirer de ma liste" title="Retirer de ma liste">✕</button></div></li>`;
+    ${thumb(id)}
+    <div class="pinfo"><a href="#fiche/${encodeURIComponent(id)}" style="color:inherit;text-decoration:none"><b>${esc(id)}</b>${ba === 'coeur' ? ' <span class="heart" title="Coup de cœur">♥</span>' : ''} · ${esc(lieu(a))}</a>
+      <div class="small"><b>${eur(prixActuel(a))}</b> · ${a.surface || '?'} m² · ${a.chambres ?? '?'} ch. <span class="score ${scoreCls(x.score)}">${x.score}</span>${kind === 'av' ? ' ' + verdictPill(a) : ''}${markOf(id, ME.key) === 'fav' ? ' <span title="Favori">★</span>' : ''}${vs ? ` <span class="muted vdate">· visité le ${esc(vdt(vs))}</span>` : ''}</div>
+      ${otherLine}</div>
+    <div class="pbtn"><button class="btn sm ghost" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Monter">↑</button><button class="btn sm ghost" data-down="${i}" ${i === n - 1 ? 'disabled' : ''} aria-label="Descendre">↓</button><button class="btn sm ghost" data-prdel="${esc(id)}" aria-label="${kind === 'vis' ? 'Écarter' : 'Retirer de ma liste'}" title="${kind === 'vis' ? 'Écarter ce bien' : 'Retirer de ma liste'}">✕</button></div></li>`;
 }
-function bindPrio(mine) {
-  const mv = async (i, j) => { const o = mine.slice(); const [x] = o.splice(i, 1); o.splice(j, 0, x); await savePrio(o); };
+function bindPrio(mine, kind) {
+  const mv = async (i, j) => { const o = mine.slice(); const [x] = o.splice(i, 1); o.splice(j, 0, x); await savePrio(o, kind); };
   $$('[data-up]').forEach(b => b.onclick = () => mv(+b.dataset.up, +b.dataset.up - 1));
   $$('[data-down]').forEach(b => b.onclick = () => mv(+b.dataset.down, +b.dataset.down + 1));
-  $$('[data-avdel]').forEach(b => b.onclick = () => toggleAvis(b.dataset.avdel, false));
-  $$('[data-avadd]').forEach(b => b.onclick = () => toggleAvis(b.dataset.avadd, true));
-  const ab = $('#av-addb'); if (ab) ab.onclick = () => { const v = $('#av-add').value; if (v) toggleAvis(v, true); };
-  // glisser-déposer (souris et tactile) par la poignée
+  $$('[data-prdel]').forEach(b => b.onclick = () => PK[kind].remove(b.dataset.prdel));
   const ol = $('#plist'); if (!ol) return;
   let drag = null;
   ol.addEventListener('pointerdown', e => {
@@ -1479,28 +1453,224 @@ function bindPrio(mine) {
     const up = async () => {
       window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
       if (!drag) return; drag.classList.remove('drag'); drag = null;
+      $$('#plist .prow .rk').forEach((b, i) => b.textContent = i + 1);
       const o = $$('#plist .prow').map(li => li.dataset.id);
-      if (JSON.stringify(o) !== JSON.stringify(mine)) { await savePrio(o); toast('Ordre enregistré'); }
+      if (JSON.stringify(o) !== JSON.stringify(mine)) { await savePrio(o, kind); toast('Ordre enregistré'); }
     };
     window.addEventListener('pointermove', move, { passive: false }); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
   });
 }
-function slopeSvg({ M, J, rows }) {
-  const n = Math.max(M.length, J.length, 1), H = 34 * n + 30, W = 400, xl = 118, xr = W - 118, y = r => 26 + (r - 1) * 34;
+// graphique « deux ordres côte à côte » entre deux personnes
+function slopeSvg(A, B, nA, nB, etat) {
+  const ids = [...new Set(A.concat(B))], n = Math.max(A.length, B.length, 1), H = 34 * n + 30, W = 400, xl = 118, xr = W - 118, y = r => 26 + (r - 1) * 34;
   const col = { ok: 'var(--good)', mid: 'var(--warn)', ko: 'var(--bad)', seul: 'var(--muted)' };
-  const lab = id => id;
   let g = '';
-  rows.forEach(r => {
-    const c = col[r.etat], t = `${r.id} (${lieu(r.a)}, ${eur(prixActuel(r.a))}) · Mathieu ${r.m ? 'n° ' + r.m : '—'} · Julia ${r.j ? 'n° ' + r.j : '—'}`;
-    g += `<g class="sl" data-slope="${esc(r.id)}" tabindex="0"><title>${esc(t)}</title>`;
-    if (r.m && r.j) g += `<line x1="${xl}" y1="${y(r.m)}" x2="${xr}" y2="${y(r.j)}" stroke="${c}" stroke-width="${r.etat === 'ok' ? 3 : 2.2}" stroke-linecap="round" opacity=".85"/>`;
-    if (r.m) g += `<circle cx="${xl}" cy="${y(r.m)}" r="6" fill="${c}"/><text x="${xl - 12}" y="${y(r.m) + 4}" text-anchor="end">${r.m}. ${esc(lab(r.id, r.a))}</text>`;
-    if (r.j) g += `<circle cx="${xr}" cy="${y(r.j)}" r="6" fill="${c}"/><text x="${xr + 12}" y="${y(r.j) + 4}">${r.j}. ${esc(lab(r.id, r.a))}</text>`;
+  ids.forEach(id => {
+    const a = ann(id); if (!a) return;
+    const m = A.indexOf(id) + 1, j = B.indexOf(id) + 1, e = etat(m, j), c = col[e];
+    g += `<g class="sl" data-slope="${esc(id)}" tabindex="0"><title>${esc(`${id} (${lieu(a)}, ${eur(prixActuel(a))}) · ${nA} ${m ? 'n° ' + m : '—'} · ${nB} ${j ? 'n° ' + j : '—'}`)}</title>`;
+    if (m && j) g += `<line x1="${xl}" y1="${y(m)}" x2="${xr}" y2="${y(j)}" stroke="${c}" stroke-width="${e === 'ok' ? 3 : 2.2}" stroke-linecap="round" opacity=".85"/>`;
+    if (m) g += `<circle cx="${xl}" cy="${y(m)}" r="6" fill="${c}"/><text x="${xl - 12}" y="${y(m) + 4}" text-anchor="end">${m}. ${esc(id)}</text>`;
+    if (j) g += `<circle cx="${xr}" cy="${y(j)}" r="6" fill="${c}"/><text x="${xr + 12}" y="${y(j) + 4}">${j}. ${esc(id)}</text>`;
     g += '</g>';
   });
-  return `<svg class="slope" viewBox="0 0 ${W} ${H}" role="img" aria-label="Comparaison des ordres de priorité"><text x="${xl}" y="12" text-anchor="middle" class="hd">Mathieu</text><text x="${xr}" y="12" text-anchor="middle" class="hd">Julia</text>${g}</svg>`;
+  return `<svg class="slope" viewBox="0 0 ${W} ${H}" role="img" aria-label="Comparaison des ordres de priorité"><text x="${xl}" y="12" text-anchor="middle" class="hd">${esc(nA)}</text><text x="${xr}" y="12" text-anchor="middle" class="hd">${esc(nB)}</text>${g}</svg>`;
+}
+const etat2 = (m, j) => m && j ? (Math.abs(m - j) <= 1 ? 'ok' : Math.abs(m - j) >= 3 ? 'ko' : 'mid') : 'seul';
+function spearman(both) {
+  const byM = both.slice().sort((p, q) => p.m - q.m), byJ = both.slice().sort((p, q) => p.j - q.j), n = both.length;
+  let d2 = 0; both.forEach(r => { const d = byM.indexOf(r) - byJ.indexOf(r); d2 += d * d; });
+  return 1 - 6 * d2 / (n * (n * n - 1));
+}
+function bindSlope() {
+  $$('tr[data-href]').forEach(tr => tr.onclick = e => { if (!e.target.closest('a,button')) location.hash = tr.dataset.href; });
+  $$('[data-slope]').forEach(g => { g.onclick = () => { location.hash = '#fiche/' + encodeURIComponent(g.dataset.slope); }; g.onkeydown = e => { if (e.key === 'Enter') g.onclick(); }; });
+}
+const segm = (cur, opts, attr) => `<div class="segm" role="tablist">${opts.map(([k, l]) => `<button role="tab" aria-selected="${cur === k}" data-${attr}="${k}">${l}</button>`).join('')}</div>`;
+
+/* ---------- page « À visiter » (Mathieu et Julia) */
+function duoCompare() {
+  const M = prioOf('mathieu'), J = prioOf('julia'), ids = [...new Set(M.concat(J))];
+  const rows = ids.map(id => {
+    const m = M.indexOf(id) + 1 || null, j = J.indexOf(id) + 1 || null;
+    const mm = m || M.length + 1, jj = j || J.length + 1;
+    return { id, a: ann(id), m, j, moy: (mm + jj) / 2, ecart: m && j ? Math.abs(m - j) : null, best: Math.min(mm, jj) };
+  }).filter(r => r.a);
+  rows.sort((p, q) => p.moy - q.moy || p.best - q.best || an(q.a).score - an(p.a).score);
+  rows.forEach((r, i) => { r.rc = i + 1; r.etat = etat2(r.m, r.j); });
+  return { M, J, rows };
+}
+const ETAT = { ok: ['Accord', 'good'], mid: ['Proche', 'warn'], ko: ['À discuter', 'bad'], seul: ['Une seule liste', 'neu'] };
+let AVT = LS.get('mn-avt', 'moi');
+function vAVisiter() {
+  if (!isDuo()) { $('#app').innerHTML = `<div class="wrap" style="max-width:640px"><div class="page-h"><div><div class="eyebrow">Priorités</div><h1>À visiter</h1></div></div><div class="card pad empty">Cette page sert à Mathieu et Julia pour classer les biens qu'ils veulent visiter. Les autres utilisateurs n'y ont pas accès.</div></div>`; return; }
+  const me = ME.key, ot = other(), mine = prioOf(me), cmp = duoCompare();
+  let body = '';
+  if (AVT === 'moi') {
+    const sugg = prioOf(ot).filter(id => !mine.includes(id));
+    const avail = list().filter(a => a.statut !== 'retiree' && !mine.includes(a.id) && markOf(a.id, me) !== 'rej').sort((p, q) => (markOf(q.id, me) === 'fav') - (markOf(p.id, me) === 'fav') || an(q).score - an(p).score);
+    body = `<p class="muted" style="margin-top:0">Glisse les biens par la poignée <b>⠿</b> (ou utilise les flèches) : le n° 1 est celui que tu veux visiter en premier. ${DUO_N[ot]} classe les siens de son côté ; l'onglet « Comparer » confronte les deux ordres.</p>
+    <ol class="plist" id="plist">${mine.map((id, i) => prow(id, i, mine.length, 'av', ot)).join('') || '<li class="card pad empty" style="list-style:none">Aucun bien à visiter pour l\'instant. Ajoute-en depuis une fiche (bouton « À visiter ») ou ci-dessous.</li>'}</ol>
+    <div class="card pad row" style="margin-top:12px"><select class="inp" id="av-add" style="flex:1 1 260px"><option value="">Ajouter un bien à ma liste…</option>${avail.map(a => `<option value="${esc(a.id)}">${markOf(a.id, me) === 'fav' ? '★ ' : ''}${esc(a.id)} · ${esc(lieu(a))} · ${eur(prixActuel(a))} · score ${an(a).score}</option>`).join('')}</select><button class="btn primary" id="av-addb">Ajouter</button></div>
+    ${sugg.length ? `<div class="card pad" style="margin-top:12px"><div class="sec-h"><h2>À visiter pour ${DUO_N[ot]}, pas encore dans ta liste</h2></div><div class="avsugg">${sugg.map(id => { const a = ann(id); return `<div class="srow">${thumb(id)}<div style="flex:1;min-width:0"><a href="#fiche/${encodeURIComponent(id)}"><b>${esc(id)}</b></a> <span class="small muted">${esc(lieu(a))} · ${eur(prixActuel(a))}</span><div class="small">${DUO_N[ot]} : n° ${rankOf(id, ot)}</div></div><button class="btn sm" data-avadd="${esc(id)}">Ajouter à ma liste</button></div>`; }).join('')}</div></div>` : ''}`;
+  } else {
+    const { M, J, rows } = cmp, both = rows.filter(r => r.m && r.j);
+    const n = k => rows.filter(r => r.etat === k).length;
+    const rho = both.length >= 3 ? spearman(both) : null;
+    body = !rows.length ? '<div class="card pad empty">Aucun bien à visiter pour l\'instant.</div>' : `
+    <div class="kpis small-k">
+      <div class="kpi"><b>${M.length} · ${J.length}</b><span>biens à visiter Mathieu · Julia</span></div>
+      <div class="kpi"><b>${both.length}</b><span>dans les deux listes</span></div>
+      <div class="kpi"><b style="color:var(--good)">${n('ok')}</b><span>en accord (écart ≤ 1 rang)</span></div>
+      <div class="kpi"><b style="color:var(--bad)">${n('ko') + n('seul')}</b><span>à discuter (écart ≥ 3 ou une seule liste)</span></div>
+      ${rho != null ? `<div class="kpi"><b>${Math.round((rho + 1) * 50)} %</b><span>concordance des ordres communs</span></div>` : ''}
+    </div>
+    <div class="two cmpw">
+      <div class="card pad"><div class="sec-h"><h2>Les deux ordres côte à côte</h2></div>${slopeSvg(M, J, 'Mathieu', 'Julia', etat2)}<p class="small muted" style="margin:6px 0 0">Chaque ligne relie le rang d'un bien chez Mathieu (à gauche) et chez Julia (à droite). Ligne plate : même priorité. Ligne très inclinée : à discuter. Touche un bien pour ouvrir sa fiche.</p></div>
+      <div class="card pad"><div class="sec-h"><h2>Ordre commun proposé</h2></div>
+        <div class="tblw"><table class="tbl cmp"><thead><tr><th>#</th><th>Bien</th><th class="num">Mathieu</th><th class="num">Julia</th><th>Lecture</th></tr></thead><tbody>
+        ${rows.map(r => `<tr data-href="#fiche/${encodeURIComponent(r.id)}"><td class="num"><b>${r.rc}</b></td><td><div class="bcell">${photoHtml(r.id, 'tth')}<div><b>${esc(r.id)}</b><div class="small muted">${esc(lieu(r.a))}<span class="mprix"> · ${eur(prixActuel(r.a))}</span></div></div></div></td><td class="num">${r.m ? 'n° ' + r.m : '<span class="muted">—</span>'}</td><td class="num">${r.j ? 'n° ' + r.j : '<span class="muted">—</span>'}</td><td><span class="pill p-${ETAT[r.etat][1]}">${ETAT[r.etat][0]}${r.ecart != null && r.ecart > 0 ? ' · écart ' + r.ecart : ''}</span>${!r.m || !r.j ? `<div class="small muted abs">absent chez ${!r.m ? 'Mathieu' : 'Julia'}</div>` : ''}</td></tr>`).join('')}
+        </tbody></table></div>
+        <p class="small muted" style="margin:8px 0">Ordre commun = moyenne des deux rangs. Un bien absent d'une liste y compte comme placé juste après le dernier.</p>
+        <div class="row"><label class="small">Préparer un carnet avec les</label><select class="inp" id="cmp-n" style="width:auto">${[...new Set([3, 4, 5, 6, 8].map(k => Math.min(k, rows.length)))].map(k => `<option ${k === Math.min(4, rows.length) ? 'selected' : ''}>${k}</option>`).join('')}</select><label class="small">premiers</label><button class="btn primary" id="cmp-carnet">Créer le carnet</button></div>
+      </div>
+    </div>`;
+  }
+  $('#app').innerHTML = `<div class="wrap"><div class="page-h"><div><div class="eyebrow">Biens à visiter · ${esc(ME.name)}</div><h1>Priorités</h1></div></div>${segm(AVT, [['moi', 'Mon ordre de priorité'], ['comp', `Comparer avec ${DUO_N[ot]}`]], 'avt')}${body}</div>`;
+  $$('[data-avt]').forEach(b => b.onclick = () => { AVT = b.dataset.avt; LS.set('mn-avt', AVT); vAVisiter(); });
+  bindSlope();
+  if (AVT === 'moi') {
+    bindPrio(mine, 'av');
+    $$('[data-avadd]').forEach(b => b.onclick = () => toggleAvis(b.dataset.avadd, true));
+    const ab = $('#av-addb'); if (ab) ab.onclick = () => { const v = $('#av-add').value; if (v) toggleAvis(v, true); };
+  } else { const b = $('#cmp-carnet'); if (b) b.onclick = () => newCarnet(cmp.rows.slice(0, +$('#cmp-n').value).map(r => r.id)); }
 }
 
+/* ---------- page « Bilan des visites » (tous les utilisateurs) */
+let BLT = LS.get('mn-blt', 'bilans'), BLF = LS.get('mn-blf', 'tous'), BLVS = LS.get('mn-blvs', null);
+const BOPEN = new Set();
+function bilanRow(u, id, mine) {
+  const b = bil(id, u.k), r = rankOf(id, u.k, 'vis'), av = b.avis;
+  const tag = av === 'coeur' ? '<span class="pill p-good">♥ Coup de cœur</span>' : av === 'ecarte' ? '<span class="pill p-bad">⊘ À écarter</span>' : '';
+  const rk = hasPrio(u.k, 'vis') && r ? `<span class="pill p-neu">n° ${r}</span>` : '';
+  const txt = [b.impr && `<p class="bl-impr">${esc(b.impr)}</p>`, b.forts && `<p class="bl-f"><b>+</b> ${esc(b.forts)}</p>`, b.faibles && `<p class="bl-w"><b>−</b> ${esc(b.faibles)}</p>`].filter(Boolean).join('');
+  return `<div class="bl-u${mine ? ' me' : ''}"><div class="bl-uh">${avatar(u.k, u.n)}<b>${esc(u.n)}</b> ${tag} ${rk}${b.t ? `<span class="small muted">· ${dfmt(b.t)}</span>` : ''}</div>${txt || (av || rk ? '' : '<p class="small muted" style="margin:2px 0 0">Pas encore de bilan.</p>')}</div>`;
+}
+function bilanCard(a) {
+  const id = a.id, me = ME.key, b = bil(id, me), vs = visitState(a), x = an(a), users = usersList();
+  const others = users.filter(u => u.k !== me && bRempli(bil(id, u.k)));
+  const cv = vs.all.filter(v => v.date <= today()).sort((p, q) => (q.date + q.heure).localeCompare(p.date + p.heure));
+  const notesCarnet = carnetsList().flatMap(c => items(c).filter(i => i.id === id && i.note).map(i => i.note));
+  const open = BOPEN.has(id) || (!bRempli(b) && BOPEN.size === 0 && false);
+  return `<article class="card bl-card" id="bl-${esc(id)}" data-id="${esc(id)}">
+    <div class="bl-head">${thumb(id, 'bth')}
+      <div class="bl-ti"><a href="#fiche/${encodeURIComponent(id)}" style="color:inherit;text-decoration:none"><b>${esc(id)}</b> · ${esc(lieu(a))}</a>
+        <div class="small"><b>${eur(prixActuel(a))}</b> · ${a.surface || '?'} m² · ${a.chambres ?? '?'} ch. <span class="score ${scoreCls(x.score)}">${x.score}</span></div>
+        <div class="small muted">${cv.length ? 'Visité le ' + cv.map(v => esc(vdt(v)) + (v.cid ? ` (<a href="#carnet/${encodeURIComponent(v.cid)}">carnet</a>)` : '')).join(', ') : 'Bilan saisi sans visite enregistrée'}</div></div>
+      <div class="bl-avis" role="group" aria-label="Mon avis">
+        <button class="stbtn coeur" data-bav="coeur" aria-pressed="${b.avis === 'coeur'}">♥ Coup de cœur</button>
+        <button class="stbtn ecarte" data-bav="ecarte" aria-pressed="${b.avis === 'ecarte'}">⊘ À écarter</button></div>
+    </div>
+    <div class="bl-who">${users.filter(u => bRempli(bil(id, u.k)) || rankOf(id, u.k, 'vis')).map(u => { const av = bAvis(id, u.k), r = hasPrio(u.k, 'vis') ? rankOf(id, u.k, 'vis') : null; return `<span class="bl-chip ${av}" title="${esc(u.n)}">${avatar(u.k, u.n)}${av === 'coeur' ? '♥' : av === 'ecarte' ? '⊘' : '·'}${r ? ' n°' + r : ''}</span>`; }).join('')}</div>
+    <details class="bl-ed" ${open ? 'open' : ''}><summary>${bRempli(b) && (b.impr || b.forts || b.faibles) ? 'Mon bilan' : 'Écrire mon bilan'}</summary>
+      <div class="bl-grid">
+        <div class="fld bl-full"><label>Impressions, éléments importants</label><textarea class="inp bl-ta" data-bf="impr" rows="3" placeholder="Ambiance, état réel, voisinage, ce qui a surpris…">${esc(b.impr || '')}</textarea></div>
+        <div class="fld"><label>Points forts</label><textarea class="inp bl-ta" data-bf="forts" rows="3" placeholder="Un point par ligne">${esc(b.forts || '')}</textarea></div>
+        <div class="fld"><label>Points faibles</label><textarea class="inp bl-ta" data-bf="faibles" rows="3" placeholder="Un point par ligne">${esc(b.faibles || '')}</textarea></div>
+      </div>
+      ${notesCarnet.length ? `<p class="small muted" style="margin:6px 0 0">Notes du carnet : ${notesCarnet.map(esc).join(' · ')}</p>` : ''}
+      <p class="small muted bl-saved" style="margin:6px 0 0">Enregistré automatiquement.</p>
+    </details>
+    ${others.length ? `<div class="bl-others"><div class="eyebrow" style="margin:0 0 4px">Ce qu'en pensent les autres</div>${others.map(u => bilanRow(u, id)).join('')}</div>` : ''}
+  </article>`;
+}
+function bilanCompare(vis) {
+  const users = usersList().filter(u => hasPrio(u.k, 'vis') || vis.some(a => bRempli(bil(a.id, u.k))));
+  const P = Object.fromEntries(users.map(u => [u.k, prioOf(u.k, 'vis')]));
+  const rows = vis.map(a => {
+    const per = users.map(u => ({ k: u.k, r: P[u.k].indexOf(a.id) + 1 || null, av: bAvis(a.id, u.k) }));
+    const pos = per.map(p => p.av === 'ecarte' ? P[p.k].length + 2 : p.r || P[p.k].length + 1);
+    const moy = pos.length ? pos.reduce((s, v) => s + v, 0) / pos.length : 99;
+    const nc = per.filter(p => p.av === 'coeur').length, ne = per.filter(p => p.av === 'ecarte').length;
+    const rs = per.filter(p => p.r).map(p => p.r), ec = rs.length >= 2 ? Math.max(...rs) - Math.min(...rs) : null;
+    const etat = nc && ne ? 'conflit' : ne && ne === per.length ? 'ecarte' : nc >= 2 && !ne ? 'coeur' : ne ? 'ecarte1' : ec != null && ec >= 3 ? 'ecart' : nc ? 'coeur1' : 'neutre';
+    return { id: a.id, a, per, moy, nc, ne, ec, etat };
+  });
+  rows.sort((p, q) => p.moy - q.moy || q.nc - p.nc || an(q.a).score - an(p.a).score);
+  rows.forEach((r, i) => r.rc = i + 1);
+  return { users, P, rows };
+}
+const BETAT = { coeur: ['Coup de cœur commun', 'good'], coeur1: ['Un coup de cœur', 'good'], conflit: ['Désaccord : cœur et écarté', 'bad'], ecarte: ['Écarté par tous', 'neu'], ecarte1: ['Écarté par un de vous', 'warn'], ecart: ['Rangs très différents', 'warn'], neutre: ['Sans avis tranché', 'neu'] };
+function vBilan(arg) {
+  const vis = visitedList(), me = ME.key, b = id => bil(id, me);
+  const nAfaire = vis.filter(a => !bRempli(b(a.id))).length;
+  let body = '';
+  if (!vis.length) body = `<div class="card pad empty">Aucun bien visité pour l'instant. Un bien apparaît ici dès que la date d'une visite est passée : visite notée sur sa fiche ou bien inscrit dans un carnet de visites.</div>`;
+  else if (BLT === 'bilans') {
+    const F = { tous: ['Tous', () => true], afaire: [`À compléter (${nAfaire})`, a => !bRempli(b(a.id))], coeur: ['Coups de cœur', a => usersList().some(u => bAvis(a.id, u.k) === 'coeur')], ecarte: ['Écartés', a => usersList().some(u => bAvis(a.id, u.k) === 'ecarte')] };
+    const arr = vis.filter(F[BLF] ? F[BLF][1] : () => true);
+    body = `<div class="chips bl-filt">${Object.entries(F).map(([k, [l]]) => `<button class="chipbtn" aria-pressed="${BLF === k}" data-blf="${k}">${l}</button>`).join('')}</div>
+      <div class="bl-list">${arr.map(bilanCard).join('') || '<div class="card pad empty">Aucun bien dans ce filtre.</div>'}</div>`;
+  } else if (BLT === 'classer') {
+    const mine = prioOf(me, 'vis'), ec = vis.filter(a => bAvis(a.id, me) === 'ecarte');
+    const cands = usersList().filter(u => u.k !== me && hasPrio(u.k, 'vis'));
+    if (!BLVS || BLVS === me || !cands.some(u => u.k === BLVS)) BLVS = (cands.find(u => u.k === other()) || cands[0] || {}).k || null;
+    body = `<p class="muted" style="margin-top:0">Classe les biens visités du plus au moins prioritaire : glisse-les par la poignée <b>⠿</b> ou utilise les flèches. Les coups de cœur se placent en tête au moment où tu les marques. ✕ écarte un bien de ton classement.</p>
+      <ol class="plist" id="plist">${mine.map((id, i) => prow(id, i, mine.length, 'vis', BLVS)).join('') || '<li class="card pad empty" style="list-style:none">Tous les biens visités sont écartés.</li>'}</ol>
+      ${ec.length ? `<div class="card pad" style="margin-top:12px"><div class="sec-h"><h2>Écartés (hors classement)</h2></div><div class="avsugg">${ec.map(a => `<div class="srow">${thumb(a.id)}<div style="flex:1;min-width:0"><a href="#fiche/${encodeURIComponent(a.id)}"><b>${esc(a.id)}</b></a> <span class="small muted">${esc(lieu(a))} · ${eur(prixActuel(a))}</span></div><button class="btn sm" data-reint="${esc(a.id)}">Remettre dans le classement</button></div>`).join('')}</div></div>` : ''}`;
+  } else {
+    const { users, P, rows } = bilanCompare(vis);
+    const cnt = k => rows.filter(r => r.etat === k).length;
+    const pairs = users.filter(u => u.k !== me);
+    if (!BLVS || !pairs.some(u => u.k === BLVS)) BLVS = (pairs.find(u => u.k === other()) || pairs[0] || {}).k || null;
+    const vsU = BLVS && users.find(u => u.k === BLVS), meIn = users.some(u => u.k === me);
+    body = !users.length ? '<div class="card pad empty">Personne n\'a encore saisi de bilan ou de classement.</div>' : `
+    <div class="kpis small-k">
+      <div class="kpi"><b>${vis.length}</b><span>biens visités</span></div>
+      <div class="kpi"><b style="color:var(--good)">${cnt('coeur')}</b><span>coups de cœur communs</span></div>
+      <div class="kpi"><b style="color:var(--bad)">${cnt('conflit')}</b><span>désaccords (cœur d'un côté, écarté de l'autre)</span></div>
+      <div class="kpi"><b>${cnt('ecarte')}</b><span>écartés par tous</span></div>
+    </div>
+    <div class="card pad"><div class="sec-h"><h2>Tous les avis, dans l'ordre commun</h2></div>
+      <div class="tblw"><table class="tbl cmp bl-mx"><thead><tr><th>#</th><th>Bien</th>${users.map(u => `<th class="num">${avatar(u.k, u.n)}<span class="uh">${esc(u.n)}</span></th>`).join('')}<th>Lecture</th></tr></thead><tbody>
+      ${rows.map(r => `<tr data-href="#bilan/${encodeURIComponent(r.id)}"><td class="num"><b>${r.rc}</b></td><td><div class="bcell">${photoHtml(r.id, 'tth')}<div><b>${esc(r.id)}</b><div class="small muted">${esc(lieu(r.a))}<span class="mprix"> · ${eur(prixActuel(r.a))}</span></div></div></div></td>
+        ${r.per.map(p => `<td class="num mx ${p.av}">${p.av === 'coeur' ? '<span class="heart">♥</span> ' : p.av === 'ecarte' ? '<span class="nope">⊘</span>' : ''}${p.av !== 'ecarte' ? (hasPrio(p.k, 'vis') && p.r ? 'n° ' + p.r : p.av ? '' : '<span class="muted">—</span>') : ''}</td>`).join('')}
+        <td><span class="pill p-${BETAT[r.etat][1]}">${BETAT[r.etat][0]}</span></td></tr>`).join('')}
+      </tbody></table></div>
+      <p class="small muted" style="margin:8px 0 0">♥ coup de cœur · ⊘ écarté · n° rang dans le classement de chacun (— : pas encore d'avis). Ordre commun = moyenne des rangs ; un bien écarté compte comme placé après le dernier. Touche une ligne pour lire les bilans du bien.</p>
+    </div>
+    ${meIn && vsU ? `<div class="card pad" style="margin-top:12px"><div class="sec-h row" style="justify-content:space-between"><h2>Mon classement face à</h2>${pairs.length > 1 ? `<select class="inp" id="bl-vs" style="width:auto">${pairs.map(u => `<option value="${esc(u.k)}" ${u.k === BLVS ? 'selected' : ''}>${esc(u.n)}</option>`).join('')}</select>` : `<b>${esc(vsU.n)}</b>`}</div>
+      ${slopeSvg(P[me], P[BLVS], ME.name, vsU.n, etat2)}<p class="small muted" style="margin:6px 0 0">Ligne plate : même priorité. Ligne très inclinée : à discuter. Les biens écartés n'apparaissent pas.</p></div>` : ''}`;
+  }
+  $('#app').innerHTML = `<div class="wrap"><div class="page-h"><div><div class="eyebrow">Biens visités · ${esc(ME.name)}</div><h1>Bilan des visites</h1></div></div>
+    ${segm(BLT, [['bilans', 'Bilans'], ['classer', 'Mon classement'], ['comp', 'Confronter']], 'blt')}${body}</div>`;
+  $$('[data-blt]').forEach(x => x.onclick = () => { BLT = x.dataset.blt; LS.set('mn-blt', BLT); vBilan(); window.scrollTo(0, 0); });
+  $$('[data-blf]').forEach(x => x.onclick = () => { BLF = x.dataset.blf; LS.set('mn-blf', BLF); vBilan(); });
+  bindSlope();
+  if (BLT === 'classer') { bindPrio(prioOf(me, 'vis'), 'vis'); $$('[data-reint]').forEach(x => x.onclick = () => setBilan(x.dataset.reint, 'avis', '')); }
+  if (BLT === 'comp') { const s = $('#bl-vs'); if (s) s.onchange = () => { BLVS = s.value; LS.set('mn-blvs', BLVS); vBilan(); }; }
+  if (BLT === 'bilans') bindBilans();
+  if (arg && BLT === 'bilans') { const el = document.getElementById('bl-' + arg); if (el) { BOPEN.add(arg); const d = el.querySelector('details'); if (d) d.open = true; setTimeout(() => el.scrollIntoView({ block: 'start', behavior: 'smooth' }), 50); el.classList.add('flash'); } }
+}
+function bindBilans() {
+  $$('.bl-card').forEach(card => {
+    const id = card.dataset.id;
+    $$('[data-bav]', card).forEach(btn => btn.onclick = () => setBilan(id, 'avis', bAvis(id, ME.key) === btn.dataset.bav ? '' : btn.dataset.bav));
+    const det = $('details', card); det.ontoggle = () => { det.open ? BOPEN.add(id) : BOPEN.delete(id); };
+    $$('[data-bf]', card).forEach(ta => {
+      const save = () => { clearTimeout(ta._t); if (ta.value !== (bil(id, ME.key)[ta.dataset.bf] || '')) setBilan(id, ta.dataset.bf, ta.value.trim() ? ta.value : ''); };
+      ta.oninput = () => { clearTimeout(ta._t); ta._t = setTimeout(save, 900); };
+      ta.onblur = save;
+    });
+  });
+}
+// résumé des bilans sur la fiche d'un bien
+function bilanFicheHtml(a) {
+  const users = usersList().filter(u => bRempli(bil(a.id, u.k)));
+  if (!visitState(a).visited && !users.length) return '';
+  return `<div class="card pad"><div class="sec-h row" style="justify-content:space-between"><h2>Bilans de visite</h2><a class="btn sm" href="#bilan/${encodeURIComponent(a.id)}">${bRempli(bil(a.id, ME.key)) ? 'Modifier mon bilan' : 'Écrire mon bilan'}</a></div>
+    ${users.length ? users.map(u => bilanRow(u, a.id, u.k === ME.key)).join('') : '<p class="small muted" style="margin:0">Personne n\'a encore saisi de bilan pour ce bien.</p>'}</div>`;
+}
 
 /* ================================================================ démarrage */
 /* Secteurs ajoutés après l'installation (données publiques) : ajoutés à la volée, sans réécrire la référence stockée dans la base. */
