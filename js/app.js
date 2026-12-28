@@ -1076,7 +1076,8 @@ function vCarnets() {
   if ($('#cn-sel')) $('#cn-sel').onclick = () => newCarnet([...SEL]);
 }
 function suggQ(a) { const e = { bruit: bruitOf(a), inond: inondCached(a) }; return ENV.questions(a, an(a), e); }
-function qsel(it, sugg) { return Array.isArray(it.questions) ? it.questions : sugg.slice(0, 5); }
+function qsel(it, sugg) { const q = it.questions; return Array.isArray(q) ? q : q && typeof q === 'object' ? Object.values(q) : it.qnone ? [] : sugg.slice(0, 5); }
+const setQ = (it, arr) => { it.questions = arr; it.qnone = arr.length ? null : true; };
 function vCarnetEdit(cid) {
   const c0 = (DB.carnets || {})[cid]; if (!c0) { $('#app').innerHTML = `<div class="wrap"><a class="backlink" href="#carnet">← Carnets</a><div class="card empty">Carnet introuvable.</div></div>`; return; }
   const c = JSON.parse(JSON.stringify(c0)); c.items = items(c);
@@ -1113,9 +1114,9 @@ function vCarnetEdit(cid) {
   $('#cn-d').onchange = e => { c.date = e.target.value; save(true); };
   $$('.cv').forEach(el => { const i = +el.dataset.i; $$('[data-f]', el).forEach(inp => { inp.oninput = () => { c.items[i][inp.dataset.f] = inp.value; save(); }; inp.onchange = () => save(true); }); });
   const qs = i => { const a = ann(c.items[i].id); return a ? qsel(c.items[i], suggQ(a)) : []; };
-  $$('[data-q]').forEach(cb => cb.onchange = () => { const i = +cb.dataset.q; const cur = qs(i).slice(); const v = cb.value; c.items[i].questions = cb.checked ? [...new Set([...cur, v])] : cur.filter(q => q !== v); save(true); });
-  $$('[data-qdel]').forEach(b => b.onclick = () => { const i = +b.dataset.qdel; c.items[i].questions = qs(i).filter(q => q !== b.dataset.qv); save(true); });
-  $$('[data-qaddb]').forEach(b => b.onclick = () => { const i = +b.dataset.qaddb; const inp = $(`[data-qadd="${i}"]`); const v = inp.value.trim(); if (!v) return; c.items[i].questions = [...qs(i), v]; inp.value = ''; save(true); });
+  $$('[data-q]').forEach(cb => cb.onchange = () => { const i = +cb.dataset.q; const cur = qs(i).slice(); const v = cb.value; setQ(c.items[i], cb.checked ? [...new Set([...cur, v])] : cur.filter(q => q !== v)); save(true); });
+  $$('[data-qdel]').forEach(b => b.onclick = () => { const i = +b.dataset.qdel; setQ(c.items[i], qs(i).filter(q => q !== b.dataset.qv)); save(true); });
+  $$('[data-qaddb]').forEach(b => b.onclick = () => { const i = +b.dataset.qaddb; const inp = $(`[data-qadd="${i}"]`); const v = inp.value.trim(); if (!v) return; setQ(c.items[i], [...qs(i), v]); inp.value = ''; save(true); });
   $$('[data-qadd]').forEach(inp => inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $(`[data-qaddb="${inp.dataset.qadd}"]`).click(); } });
   $$('[data-useadr]').forEach(b => b.onclick = () => { const i = +b.dataset.useadr; c.items[i].adresse = defAdr(c.items[i].id); save(true); });
   $$('[data-up]').forEach(b => b.onclick = () => { const i = +b.dataset.up; [c.items[i - 1], c.items[i]] = [c.items[i], c.items[i - 1]]; save(true); });
@@ -1125,7 +1126,7 @@ function vCarnetEdit(cid) {
   $('#cn-sort').onclick = () => { c.items.sort((p, q) => (p.heure || '99:99').localeCompare(q.heure || '99:99')); save(true); };
   $('#cn-arch').onclick = () => { c.archive = !c.archive || null; save(true); toast(c.archive ? 'Carnet archivé' : 'Carnet désarchivé'); };
   $('#cn-delc').onclick = async () => { if (!confirm('Supprimer définitivement ce carnet de visites ? Les annonces ne sont pas touchées.')) return; await STORE.remove('carnets/' + cid); location.hash = '#carnet'; };
-  $('#cn-pdf').onclick = async () => { save(true); LASTPDF = { cid, busy: true }; $('#cn-out').textContent = 'Préparation du PDF (analyse bruit et inondation de chaque bien)…'; try { const r = await carnetPdf(c); LASTPDF = { cid, r }; const o = $('#cn-out'); showPdfOut(o, r); setTimeout(() => o.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50); } catch (e) { console.warn(e); LASTPDF = null; $('#cn-out').innerHTML = '<span style="color:var(--bad)">Le PDF n\'a pas pu être créé : ' + esc(e.message) + '</span>'; } };
+  $('#cn-pdf').onclick = async () => { save(true); LASTPDF = { cid, busy: true }; $('#cn-out').innerHTML = '<b>Préparation du PDF (analyse bruit et inondation de chaque bien)…</b>'; $('#cn-out').scrollIntoView({ block: 'center', behavior: 'smooth' }); try { const r = await carnetPdf(c); LASTPDF = { cid, r }; const o = $('#cn-out'); showPdfOut(o, r); setTimeout(() => o.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50); } catch (e) { console.warn(e); LASTPDF = null; const o = $('#cn-out'); o.innerHTML = '<div class="warnbox" style="color:var(--bad)">Le PDF n\'a pas pu être créé : ' + esc(e.message) + '. Fais une capture de ce message pour Claude.</div>'; o.scrollIntoView({ block: 'center', behavior: 'smooth' }); } };
   if (LASTPDF && LASTPDF.cid === cid) { if (LASTPDF.busy) $('#cn-out').textContent = 'Préparation du PDF…'; else showPdfOut($('#cn-out'), LASTPDF.r); }
   // analyses d'environnement en arrière-plan, pour affiner les questions suggérées
   const todo = c.items.map(it => ann(it.id)).filter(a => a && !WARM.has(a.id));
@@ -1292,10 +1293,17 @@ let FMAP = null;
 const envKey = l => l ? l.lat.toFixed(4) + ',' + l.lon.toFixed(4) : '';
 function inseeOf(a) { const c = REF.communes.find(c => c.c === a.commune); return c && c.insee || null; }
 function bruitOf(a) { const l = an(a).loc; if (!l || !window.ENV) return null; try { return ENV.bruit(l.lat, l.lon, l.prec, l.r); } catch (e) { return null; } }
-function inondCached(a) { const l = an(a).loc, e = (DB.envs || {})[a.id]; return l && e && e.key === envKey(l) && e.inond && (Date.now() - (e.t || 0) < 30 * 864e5) ? e.inond : null; }
+// la base Firebase ne garde pas les listes vides : on les remet à la lecture
+function normInond(r) {
+  if (!r) return r; const o = Object.assign({}, r);
+  for (const k of ['catnat10', 'ppr', 'azi', 'src']) o[k] = Array.isArray(o[k]) ? o[k] : o[k] && typeof o[k] === 'object' ? Object.values(o[k]) : [];
+  o.ppr = o.ppr.map(p => Object.assign({ zones: [] }, p, { zones: Array.isArray(p && p.zones) ? p.zones : Object.values((p && p.zones) || {}) }));
+  o.inondation = o.inondation || {}; return o;
+}
+function inondCached(a) { const l = an(a).loc, e = (DB.envs || {})[a.id]; return l && e && e.key === envKey(l) && e.inond && (Date.now() - (e.t || 0) < 30 * 864e5) ? normInond(e.inond) : null; }
 async function inondOf(a) {
   const c = inondCached(a); if (c) return c; const l = an(a).loc; if (!l) return null;
-  const r = await ENV.inondation(l.lat, l.lon, inseeOf(a), l.prec);
+  const r = normInond(await ENV.inondation(l.lat, l.lon, inseeOf(a), l.prec));
   try { await STORE.set('envs/' + a.id, { key: envKey(l), t: Date.now(), inond: r }); } catch (e) { }
   return r;
 }
