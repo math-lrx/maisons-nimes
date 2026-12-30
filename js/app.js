@@ -1364,7 +1364,7 @@ function drawNoise(l) {
 function carnetVisits(id) {
   return carnetsList().flatMap(c => items(c).filter(i => i.id === id).map(i => ({ date: c.date || '', heure: i.heure || '', cid: c.cid, titre: c.titre || 'Carnet' })));
 }
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 function visitState(a) {
   const man = Object.values(DB.visites[a.id] || {}).map(v => ({ date: v.date || '', heure: '', man: true }));
   const cv = carnetVisits(a.id), all = [...man, ...cv].filter(v => v.date);
