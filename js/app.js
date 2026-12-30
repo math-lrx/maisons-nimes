@@ -1053,7 +1053,7 @@ function vCarnet(cid) { if (cid) return vCarnetEdit(cid); vCarnets(); }
 function carnetsList() { return Object.entries(DB.carnets || {}).map(([k, c]) => Object.assign({ cid: k }, c)).sort((p, q) => (q.date || '').localeCompare(p.date || '') || (q.t || 0) - (p.t || 0)); }
 const items = c => (Array.isArray(c.items) ? c.items : Object.values(c.items || {})).filter(Boolean);
 async function newCarnet(ids) {
-  const d = new Date(); d.setDate(d.getDate() + 1); const date = d.toISOString().slice(0, 10);
+  const date = today();
   const c = { titre: 'Visites du ' + new Date(date).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }), date, by: ME.name, byKey: ME.key, t: Date.now(), items: (ids || []).map((id, i) => ({ id, heure: '', adresse: defAdr(id), note: '' })) };
   const cid = await STORE.push('carnets', c); logj('a créé un carnet de visites'); location.hash = '#carnet/' + cid;
 }
@@ -1617,6 +1617,8 @@ const BETAT = { coeur: ['Coup de cœur commun', 'good'], coeur1: ['Un coup de c�
 function vBilan(arg) {
   const vis = visitedList(), me = ME.key, b = id => bil(id, me);
   const nAfaire = vis.filter(a => !bRempli(b(a.id))).length;
+  const fut = carnetsList().filter(c => !c.archive && (!c.date || c.date > today()) && items(c).length);
+  const futHtml = BLT === 'bilans' && fut.length ? `<div class="card pad bl-fut"><div class="sec-h"><h2>Visites à venir</h2></div>${fut.map(c => `<div class="srow"><div style="flex:1 1 220px;min-width:0"><a href="#carnet/${encodeURIComponent(c.cid)}"><b>${esc(c.titre || 'Carnet')}</b></a> <span class="small muted">· ${c.date ? 'prévu le ' + esc(new Date(c.date + 'T12:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })) : 'sans date'} · ${items(c).map(i => esc(i.id)).join(', ')}</span><div class="small muted">Ses biens apparaîtront ici le jour de la visite.</div></div><button class="btn sm primary" data-cntoday="${esc(c.cid)}">Visites faites aujourd'hui</button></div>`).join('')}</div>` : '';
   let body = '';
   if (!vis.length) body = `<div class="card pad empty">Aucun bien visité pour l'instant. Un bien apparaît ici dès que la date d'une visite est passée : visite notée sur sa fiche ou bien inscrit dans un carnet de visites.</div>`;
   else if (BLT === 'bilans') {
@@ -1656,10 +1658,11 @@ function vBilan(arg) {
       ${slopeSvg(P[me], P[BLVS], ME.name, vsU.n, etat2)}<p class="small muted" style="margin:6px 0 0">Ligne plate : même priorité. Ligne très inclinée : à discuter. Les biens écartés n'apparaissent pas.</p></div>` : ''}`;
   }
   $('#app').innerHTML = `<div class="wrap"><div class="page-h"><div><div class="eyebrow">Biens visités · ${esc(ME.name)}</div><h1>Bilan des visites</h1></div></div>
-    ${segm(BLT, [['bilans', 'Bilans'], ['classer', 'Mon classement'], ['comp', 'Confronter']], 'blt')}${body}</div>`;
+    ${segm(BLT, [['bilans', 'Bilans'], ['classer', 'Mon classement'], ['comp', 'Confronter']], 'blt')}${futHtml}${body}</div>`;
   $$('[data-blt]').forEach(x => x.onclick = () => { BLT = x.dataset.blt; LS.set('mn-blt', BLT); vBilan(); window.scrollTo(0, 0); });
   $$('[data-blf]').forEach(x => x.onclick = () => { BLF = x.dataset.blf; LS.set('mn-blf', BLF); vBilan(); });
   bindSlope();
+  $$('[data-cntoday]').forEach(x => x.onclick = async () => { await STORE.set(`carnets/${x.dataset.cntoday}/date`, today()); toast('Date du carnet passée à aujourd\'hui : ses biens sont dans le bilan'); });
   if (BLT === 'classer') { bindPrio(prioOf(me, 'vis'), 'vis'); $$('[data-reint]').forEach(x => x.onclick = () => setBilan(x.dataset.reint, 'avis', '')); }
   if (BLT === 'comp') { const s = $('#bl-vs'); if (s) s.onchange = () => { BLVS = s.value; LS.set('mn-blvs', BLVS); vBilan(); }; }
   if (BLT === 'bilans') bindBilans();

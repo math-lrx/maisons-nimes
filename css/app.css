@@ -431,3 +431,4 @@ div.pth{display:grid;place-items:center}
 @media (max-width:820px){.tbl.cmp .pill{white-space:normal;line-height:1.25;display:inline-block}.tbl.cmp .abs,.tbl.cmp .mprix{display:none}.tbl.cmp{font-size:13.5px}}
 @media (max-width:820px){.tbl.cmp .bcell .small{display:none}.tbl.cmp .bcell{gap:6px}}
 .pdfout{display:grid;gap:8px;padding-bottom:12px}
+.bl-fut{margin-bottom:12px;display:grid;gap:8px}.bl-fut .srow{border-top:1px solid var(--line);padding-top:8px}.bl-fut .srow:first-of-type{border-top:0;padding-top:0}
